@@ -8,6 +8,10 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ## [Unreleased]
 
+### Security
+
+- The image takes OpenSSL 3.5.10-r0 and BusyBox 1.37.0-r32 from Alpine's repositories: `node:26-alpine` still ships OpenSSL 3.5.9-r0 (CVE-2026-107494, CVE-2026-124709) and BusyBox 1.37.0-r31 (CVE-2026-140044). (#295)
+
 ## [1.8.2] - 2026-11-27
 
 ### Changed

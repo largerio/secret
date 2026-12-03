@@ -51,6 +51,12 @@ RUN node -e " \
 # Stage 2: Production
 FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS production
 
+# The pinned base, and the newest node:26-alpine too, still ship OpenSSL
+# 3.5.9-r0 (CVE-2026-107494, CVE-2026-124709) and BusyBox 1.37.0-r31
+# (CVE-2026-140044): pull 3.5.10-r0 and 1.37.0-r32 from the Alpine
+# repositories. Remove once the pinned base ships them.
+RUN apk upgrade --no-cache libssl3 libcrypto3 busybox busybox-binsh ssl_client
+
 RUN adduser -D -u 1001 appuser
 
 WORKDIR /app
