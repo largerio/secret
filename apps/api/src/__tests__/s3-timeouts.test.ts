@@ -96,8 +96,13 @@ it("gives up on a listing that stops arriving after its headers, at the request 
 	);
 	const started = Date.now();
 
-	await expect(storage.purge("note123")).rejects.toMatchObject({ name: "AbortError" });
-	expect(Date.now() - started).toBeLessThan(2_000);
+	// The SDK rejects with an AbortError or with the error of the body cut
+	// short, depending on its version: what counts is that the purge fails, at
+	// the deadline and not before.
+	await expect(storage.purge("note123")).rejects.toThrow();
+	const elapsed = Date.now() - started;
+	expect(elapsed).toBeGreaterThanOrEqual(250);
+	expect(elapsed).toBeLessThan(2_000);
 	// The file object's delete, then the listing: no attempt past the deadline.
 	expect(requests).toBe(2);
 

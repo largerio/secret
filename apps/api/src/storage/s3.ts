@@ -184,7 +184,8 @@ export class S3Storage implements StorageBackend {
 	/**
 	 * The options of a request that moves no note payload: a deadline of its
 	 * own, retries included (see S3Timeouts.requestMs). Once it passes, the
-	 * request fails with an AbortError, which callers take like any other
+	 * request fails, with an AbortError or, if a body was streaming, the
+	 * error of that body cut short. Callers take either like any other
 	 * storage failure: a purge stays queued for a retry.
 	 */
 	private deadline(): { abortSignal: AbortSignal } {
