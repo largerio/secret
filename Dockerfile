@@ -2,7 +2,7 @@
 # The base is pinned by digest, the same in both stages: CI refuses a mix
 # (.github/scripts/base-image.sh). Dependabot bumps it on main, and
 # rebuild-release.yml rebuilds the latest release on a newer one.
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS builder
+FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS builder
 
 # Install corepack (not bundled in node:26-alpine) and enable it; the pnpm
 # version is resolved from package.json "packageManager", so Dependabot's npm
@@ -49,13 +49,7 @@ RUN node -e " \
   }"
 
 # Stage 2: Production
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS production
-
-# The pinned base, and the newest node:26-alpine too, still ship OpenSSL
-# 3.5.9-r0 (CVE-2026-107494, CVE-2026-124709) and BusyBox 1.37.0-r31
-# (CVE-2026-140044): pull 3.5.10-r0 and 1.37.0-r32 from the Alpine
-# repositories. Remove once the pinned base ships them.
-RUN apk upgrade --no-cache libssl3 libcrypto3 busybox busybox-binsh ssl_client
+FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS production
 
 RUN adduser -D -u 1001 appuser
 
