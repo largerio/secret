@@ -8,6 +8,8 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ## [Unreleased]
 
+## [1.8.3] - 2026-12-06
+
 ### Security
 
 - Built on `node:26-alpine` with Node 26.14.0 and Alpine 3.25.0, whose OpenSSL 3.5.10-r0 and BusyBox 1.38.0-r9 fix CVE-2026-107494, CVE-2026-124709 and CVE-2026-140044. (#295, #298)
@@ -504,7 +506,8 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 First public release.
 
-[Unreleased]: https://github.com/largerio/secret/compare/v1.8.2...HEAD
+[Unreleased]: https://github.com/largerio/secret/compare/v1.8.3...HEAD
+[1.8.3]: https://github.com/largerio/secret/releases/tag/v1.8.3
 [1.8.2]: https://github.com/largerio/secret/releases/tag/v1.8.2
 [1.8.1]: https://github.com/largerio/secret/releases/tag/v1.8.1
 [1.8.0]: https://github.com/largerio/secret/releases/tag/v1.8.0
