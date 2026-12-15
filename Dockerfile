@@ -2,7 +2,7 @@
 # The base is pinned by digest, the same in both stages: CI refuses a mix
 # (.github/scripts/base-image.sh). Dependabot bumps it on main, and
 # rebuild-release.yml rebuilds the latest release on a newer one.
-FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS builder
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS builder
 
 # Install corepack (not bundled in node:26-alpine) and enable it; the pnpm
 # version is resolved from package.json "packageManager", so Dependabot's npm
@@ -49,7 +49,7 @@ RUN node -e " \
   }"
 
 # Stage 2: Production
-FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS production
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS production
 
 RUN adduser -D -u 1001 appuser
 
