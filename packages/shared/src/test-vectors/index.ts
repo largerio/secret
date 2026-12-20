@@ -153,14 +153,7 @@ export interface Format1InvalidEnvelopeVector {
  * (`file-sizes`), or the size class and the padding (`padding`).
  */
 export type Format1InvalidNoteRule =
-	| "decryption"
-	| "stream"
-	| "body"
-	| "head"
-	| "file"
-	| "file-count"
-	| "file-sizes"
-	| "padding";
+	"decryption" | "stream" | "body" | "head" | "file" | "file-count" | "file-sizes" | "padding";
 
 /**
  * A format 1 note a reader MUST refuse once it has read it: what breaks a

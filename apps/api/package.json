@@ -21,14 +21,14 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@aws-sdk/client-s3": "^3.1189.0",
-		"@aws-sdk/lib-storage": "^3.1189.0",
+		"@aws-sdk/client-s3": "^3.1193.0",
+		"@aws-sdk/lib-storage": "^3.1193.0",
 		"@cap.js/server": "^4.0.5",
-		"@hono/node-server": "^2.1.11",
+		"@hono/node-server": "^2.1.13",
 		"@hono/zod-openapi": "^1.6.4",
 		"@largerio/secret-crypto": "workspace:*",
 		"@largerio/secret-shared": "workspace:*",
-		"@scalar/hono-api-reference": "^0.12.31",
+		"@scalar/hono-api-reference": "^0.12.34",
 		"drizzle-orm": "1.0.0-rc.6",
 		"hono": "^5.0.3",
 		"nanoid": "^6.0.2",
@@ -39,6 +39,6 @@
 		"@largerio/secret-sdk": "workspace:*",
 		"@types/node": "^26.6.12",
 		"drizzle-kit": "1.0.0-rc.6",
-		"tsx": "^4.23.15"
+		"tsx": "^4.23.16"
 	}
 }
