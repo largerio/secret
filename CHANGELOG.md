@@ -8,6 +8,10 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ## [Unreleased]
 
+### Security
+
+- Built on `node:26-alpine` with Node 26.15.1 and Alpine 3.25.1. The image takes BusyBox 1.38.0-r13 from Alpine's repositories: the base still ships 1.38.0-r9 (CVE-2026-124747). (#307)
+
 ## [1.8.3] - 2026-12-06
 
 ### Security
