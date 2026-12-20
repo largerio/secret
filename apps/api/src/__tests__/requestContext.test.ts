@@ -1,4 +1,3 @@
-import type { Context } from "hono";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import { createLogger, type LogLevel } from "../logger.js";
@@ -127,8 +126,11 @@ describe("createRequestLogger", () => {
 });
 
 describe("matchedRoute", () => {
-	it("falls back to the wildcard when nothing matched", () => {
-		const bare = { req: { matchedRoutes: [] } } as unknown as Context;
-		expect(matchedRoute(bare)).toBe("*");
+	it("falls back to the wildcard when nothing matched", async () => {
+		const app = new Hono();
+		app.notFound((c) => c.text(matchedRoute(c)));
+
+		const res = await app.request("/nowhere");
+		expect(await res.text()).toBe("*");
 	});
 });

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Context, MiddlewareHandler } from "hono";
+import { matchedRoutes } from "hono/route";
 import type { Logger } from "../logger.js";
 
 interface RequestIdEnv {
@@ -30,7 +31,7 @@ export function createRequestId(): MiddlewareHandler<RequestIdEnv> {
  * Falls back to the wildcard middleware pattern for unrouted paths (404s).
  */
 export function matchedRoute(c: Context): string {
-	return c.req.matchedRoutes.at(-1)?.path ?? "*";
+	return matchedRoutes(c).at(-1)?.path ?? "*";
 }
 
 /**

@@ -30,7 +30,7 @@
 		"@largerio/secret-shared": "workspace:*",
 		"@scalar/hono-api-reference": "^0.12.31",
 		"drizzle-orm": "1.0.0-rc.6",
-		"hono": "^4.13.23",
+		"hono": "^5.0.3",
 		"nanoid": "^6.0.2",
 		"zod": "^4.6.7"
 	},
