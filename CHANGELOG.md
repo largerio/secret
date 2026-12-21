@@ -8,6 +8,8 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ## [Unreleased]
 
+## [1.8.4] - 2026-12-21
+
 ### Security
 
 - Built on `node:26-alpine` with Node 26.15.1 and Alpine 3.25.1. The image takes BusyBox 1.38.0-r13 from Alpine's repositories: the base still ships 1.38.0-r9 (CVE-2026-124747). (#307)
@@ -510,7 +512,8 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 First public release.
 
-[Unreleased]: https://github.com/largerio/secret/compare/v1.8.3...HEAD
+[Unreleased]: https://github.com/largerio/secret/compare/v1.8.4...HEAD
+[1.8.4]: https://github.com/largerio/secret/releases/tag/v1.8.4
 [1.8.3]: https://github.com/largerio/secret/releases/tag/v1.8.3
 [1.8.2]: https://github.com/largerio/secret/releases/tag/v1.8.2
 [1.8.1]: https://github.com/largerio/secret/releases/tag/v1.8.1
