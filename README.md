@@ -84,27 +84,32 @@ Yopass, built with Svelte 5, Hono and TypeScript.
 
 ## Comparison
 
-| Feature                | Secret              | PrivateBin          | OneTimeSecret       | Yopass              |
-|------------------------|---------------------|---------------------|---------------------|---------------------|
-| Zero-knowledge         | Yes                 | Yes                 | No (server-side)    | Yes                 |
-| Client cipher          | XChaCha20-Poly1305  | AES-256-GCM         | —                   | OpenPGP             |
-| Encryption at rest     | Yes (AES-256-GCM)¹  | No                  | Yes                 | No                  |
-| File attachments       | Up to 10, 500 MB    | Single, opt-in      | No                  | Single, streaming   |
-| File previews          | Image/AV            | Image/PDF/media     | No                  | No                  |
-| Burn after read        | Yes                 | Yes                 | Yes                 | Yes (toggleable)    |
-| Read limits (N reads)  | Yes                 | No                  | No                  | No                  |
-| Password protection    | Yes (Argon2id)      | Yes (PBKDF2)        | Yes (passphrase)    | Yes                 |
-| Official SDK           | Yes (JS/TS) + CLI   | No                  | REST API only       | CLI only            |
-| Stack                  | Svelte 5 + Hono     | PHP                 | Ruby                | Go + React          |
-| Deploy                 | Single Docker       | PHP server          | Ruby + Redis        | Single Docker       |
+| Feature               | Secret             | PrivateBin      | OneTimeSecret    | Yopass           |
+|-----------------------|--------------------|-----------------|------------------|------------------|
+| Zero-knowledge        | Yes                | Yes             | No (server-side) | Yes              |
+| Client cipher         | XChaCha20-Poly1305 | AES-256-GCM     | —                | OpenPGP          |
+| Encryption at rest    | Yes (AES-256-GCM)¹ | No              | Yes              | No               |
+| File attachments      | Up to 10, 500 MB   | Several, opt-in | No               | One, 1 MB²       |
+| File previews         | Image/AV           | Image/PDF/media | No               | No               |
+| Burn after read       | Yes                | Yes             | Yes              | Yes              |
+| Read limits (N reads) | Yes                | No              | No               | No               |
+| Password protection   | Yes (Argon2id)     | Yes (PBKDF2)    | Yes (passphrase) | Yes              |
+| Official SDK          | Yes (JS/TS) + CLI  | No              | Yes (several)    | CLI only         |
+| Stack                 | Svelte 5 + Hono    | PHP             | Ruby + Vue       | Rust + React     |
+| Deploy                | Single Docker      | PHP or Docker   | Docker + Redis   | Docker + Redis³  |
 
 ¹ A server-held key, on top of the end-to-end layer. On its own it protects a
 leaked database or S3 bucket, not a stolen data volume when the key is stored
 on that volume, which is the default. See
 [what the server can see](SECURITY.md#what-the-server-can-see).
 
-The comparison reflects each project's public documentation when it was
-written. Check their docs for the latest.
+² Larger files need a paid Yopass license.
+
+³ Valkey or Memcached can replace Redis.
+
+Checked in December 2026 against each project's documentation and code:
+PrivateBin 2.1.1, OneTimeSecret 0.27.0 and Yopass 17.1.0. Check their docs for
+the latest.
 
 ## Quick start
 
