@@ -25,6 +25,11 @@ describe("requestErrorMessage", () => {
 		[api(507), "error_storage_full"],
 		[api(500), "error_server"],
 		[api(503), "error_server"],
+		[new SecretApiError("from the server", 409, { code: "chunk_in_flight" }), "error_network"],
+		[
+			new SecretApiError("from the server", 409, { code: "upload_already_completed" }),
+			"error_generic",
+		],
 		[api(400), "error_generic"],
 		[api(404), "error_generic"],
 		[new SecretDecryptionError(), "error_generic"],

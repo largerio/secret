@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { createNote, revealNote } from "./helpers";
+import { createNote, expectNoA11yViolations, gotoCreate, revealNote, submitNote } from "./helpers";
 
 let fixtureDir: string;
 
@@ -101,6 +101,50 @@ test("a large file uploads in the instance's chunk size and downloads intact", a
 	const download = await downloadPromise;
 
 	expect(readFileSync(await download.path()).equals(contents)).toBe(true);
+});
+
+test("an upload cut short says so, then goes on, and the file arrives intact", async ({
+	page,
+	context,
+}) => {
+	const contents = Buffer.alloc(3 * 1024 * 1024 + 123);
+	for (let i = 0; i < contents.length; i++) contents[i] = (i * 13 + 5) % 251;
+	const filePath = path.join(fixtureDir, "interrupted.bin");
+	writeFileSync(filePath, contents);
+
+	// The second chunk's connection is lost, and the chunk sent again is held
+	// until the page has been looked at.
+	let sent = 0;
+	let goOn: () => void = () => undefined;
+	const looked = new Promise<void>((resolve) => {
+		goOn = resolve;
+	});
+	await context.route("**/chunks/1", async (route) => {
+		sent++;
+		if (sent === 1) return route.abort("connectionreset");
+		await looked;
+		return route.continue();
+	});
+
+	await gotoCreate(page);
+	await page.locator("#file-upload").setInputFiles(filePath);
+	await page.locator("#max-reads").selectOption("3");
+	const created = submitNote(page);
+
+	const interrupted = "Upload interrupted. Trying again…";
+	await expect(page.getByRole("status").filter({ hasText: interrupted })).toHaveCount(1);
+	await expect(page.getByRole("paragraph").filter({ hasText: interrupted })).toBeVisible();
+	await expectNoA11yViolations(page, "upload interrupted");
+	goOn();
+
+	const reader = await context.newPage();
+	await revealNote(reader, await created);
+	const downloadPromise = reader.waitForEvent("download");
+	await reader.getByRole("button", { name: /Download\s+interrupted\.bin/ }).click();
+	const download = await downloadPromise;
+
+	expect(readFileSync(await download.path()).equals(contents)).toBe(true);
+	expect(sent).toBe(2);
 });
 
 test("a note's files are on disk while it is shown, and deleted once it is left", async ({

@@ -89,20 +89,27 @@ describe("the notes' worker, from the page", () => {
 		expect(String(FakeWorker.started[0]?.url)).toMatch(/notes\.worker\.ts/);
 	});
 
-	it("creates a note, passing its progress on", async () => {
+	it("creates a note, passing its progress and its retries on", async () => {
 		const requests: Request[] = [];
 		const info = { phase: "uploading", phaseProgress: 0.5, overallProgress: 0.6 } as const;
 		respond = (request, worker) => {
 			requests.push(request);
+			worker.answer({ kind: "retry", call: request.call });
 			worker.answer({ kind: "progress", call: request.call, info });
 			worker.answer({ kind: "result", call: request.call, value: { id: "n1" } });
 		};
-		const onProgress = vi.fn();
+		const heard: unknown[] = [];
 		const { createNote } = await load();
 
-		await expect(createNote({ text: "hi" }, onProgress)).resolves.toEqual({ id: "n1" });
+		await expect(
+			createNote(
+				{ text: "hi" },
+				{ onProgress: (progress) => heard.push(progress), onRetry: () => heard.push("retry") },
+			),
+		).resolves.toEqual({ id: "n1" });
 		expect(requests).toEqual([{ kind: "create", call: 1, options: { text: "hi" } }]);
-		expect(onProgress).toHaveBeenCalledWith(info);
+		expect(heard).toEqual(["retry", info]);
+		await expect(createNote({ text: "unheard" })).resolves.toEqual({ id: "n1" });
 	});
 
 	it("deletes a note, with or without a proof of work", async () => {

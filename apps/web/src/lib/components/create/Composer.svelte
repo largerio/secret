@@ -8,6 +8,7 @@ import { type AttachError, attachFiles } from "#lib/utils/files.js";
 import { formatSize } from "#lib/utils/format.js";
 import { renderMarkdown } from "#lib/utils/markdown.js";
 import { applyFormat, type MarkdownFormat } from "#lib/utils/markdownEdit.js";
+import { pastedFiles } from "#lib/utils/paste.js";
 
 interface Props {
 	text: string;
@@ -172,7 +173,17 @@ function onDrop(event: DragEvent): void {
 	dragging = false;
 	addFiles(Array.from(event.dataTransfer?.files ?? []));
 }
+
+// Wherever the page is pasted into: no field has another use for a file.
+function onPaste(event: ClipboardEvent): void {
+	const pasted = pastedFiles(event.clipboardData);
+	if (pasted.length === 0) return;
+	event.preventDefault();
+	addFiles(pasted);
+}
 </script>
+
+<svelte:window onpaste={onPaste} />
 
 <div
 	class="card rise relative"
@@ -262,6 +273,11 @@ function onDrop(event: DragEvent): void {
 			{/each}
 		</ul>
 	{/if}
+
+	<!-- Announced: the focus stays in the field a file is pasted into. -->
+	<p class="sr-only" role="status">
+		{files.length > 0 ? tn("files_count", files.length) : ""}
+	</p>
 
 	{#if attachMessage}
 		<p class="m-0 px-5 pb-3 text-[13px] text-danger" role="alert">{attachMessage}</p>

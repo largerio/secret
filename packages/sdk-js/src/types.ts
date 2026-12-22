@@ -60,9 +60,11 @@ export interface SecretClientConfig {
 	readonly timeoutMs?: number;
 	/**
 	 * Number of retries for idempotent requests (`checkNote` + chunk PUTs) on
-	 * network errors, timeouts, and 5xx responses. Default: 0 (no retry). E.g.
-	 * 2 = up to 3 attempts total. Note creation, deletion and reads are never
-	 * retried: a read spends one of the note's reads as soon as it is served.
+	 * network errors, timeouts, and 5xx responses; and for a chunk, on the 409
+	 * `chunk_in_flight` of an instance still waiting for an upload of it that
+	 * was cut short. Default: 0 (no retry). E.g. 2 = up to 3 attempts total.
+	 * Note creation, deletion and reads are never retried: a read spends one of
+	 * the note's reads as soon as it is served.
 	 */
 	readonly maxRetries?: number;
 	/** Backoff (ms) before retry attempt N (1-based). Default: 2**N * 250. */

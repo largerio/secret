@@ -240,6 +240,8 @@ await SecretClient.create({
 });
 ```
 
+A retry follows a network error, a timeout or a `5xx`. A chunk is also sent again on the `409` `chunk_in_flight` an instance answers while it still waits for the rest of an earlier upload of it, whose connection was lost. How long it waits depends on the proxy in front of it: 60 seconds for Traefik by default, and five minutes with no proxy. To get through a change of network, give the retries more than that in all.
+
 Creating, deleting and `readNote` are deliberately never retried. A retried `createNote` could store the note twice, and a retried read could spend a second read, or destroy a burn-after-read note before you see it.
 
 ## Reference

@@ -10,9 +10,11 @@ interface Props {
 	size: number;
 	/** An object URL of the file, for its preview and its download: the page revokes it. */
 	url: string;
+	/** Fired once the reader has asked for the file. */
+	ondownload: () => void;
 }
 
-const { name, type, size, url }: Props = $props();
+const { name, type, size, url, ondownload }: Props = $props();
 
 const category = $derived(getFileCategory(type));
 const previewUrl = $derived(isPreviewable(type) ? url : "");
@@ -24,6 +26,7 @@ function download(): void {
 	link.href = url;
 	link.download = name;
 	link.click();
+	ondownload();
 }
 </script>
 

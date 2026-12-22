@@ -61,7 +61,7 @@ Yopass, built with Svelte 5, Hono and TypeScript.
 
 - End-to-end encryption with XChaCha20-Poly1305 in the browser, plus an
   AES-256-GCM layer on the server.
-- Text and files: up to 10 files and 500 MB per note, with drag and drop.
+- Text and files: up to 10 files and 500 MB per note, picked, dropped or pasted.
   Files are encrypted and uploaded in chunks, and decrypted straight to disk,
   so a large file never sits in memory.
 - Burn after reading, or after a set number of reads, and an expiry from 5

@@ -18,7 +18,7 @@ import { onBackForwardCache } from "#lib/utils/backForwardCache.js";
 import { solveCap } from "#lib/utils/cap.js";
 import { resolveContentMode } from "#lib/utils/contentMode.js";
 import { requestErrorMessage } from "#lib/utils/errors.js";
-import { DONE, type ProgressView, sendProgress } from "#lib/utils/progress.js";
+import { DONE, interrupted, type ProgressView, sendProgress } from "#lib/utils/progress.js";
 
 // How long "Link ready" stays on screen before the link itself replaces it.
 const DONE_PAUSE_MS = 450;
@@ -79,13 +79,13 @@ const progressLabel = $derived(
 			? t("send_uploading", { percent: progress.percent ?? 0 })
 			: t("send_done"),
 );
-const progressDetail = $derived(
-	progress.step === 1 && progress.chunk
-		? t("chunk_progress", { current: progress.chunk.current, total: progress.chunk.total })
-		: progress.step === 2
-			? ""
-			: t("key_stays_here"),
-);
+const progressDetail = $derived.by(() => {
+	if (progress.interrupted) return t("send_retrying");
+	if (progress.step === 1 && progress.chunk) {
+		return t("chunk_progress", { current: progress.chunk.current, total: progress.chunk.total });
+	}
+	return progress.step === 2 ? "" : t("key_stays_here");
+});
 
 // Leaving mid-upload loses the note, and leaving the link before copying it
 // loses the secret for good: the key exists nowhere else.
@@ -136,8 +136,13 @@ async function handleSubmit(): Promise<void> {
 				// and the SDK knows only its own 4 MiB default.
 				chunkSize: config.chunkSize,
 			},
-			(info) => {
-				progress = sendProgress(info);
+			{
+				onProgress: (info) => {
+					progress = sendProgress(info);
+				},
+				onRetry: () => {
+					progress = interrupted(progress);
+				},
 			},
 		);
 
