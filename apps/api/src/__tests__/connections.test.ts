@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { RequestListener, Server, ServerResponse } from "node:http";
+import type { IncomingMessage, RequestListener, Server, ServerResponse } from "node:http";
 import { type AddressInfo, connect, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServerInTurn, limitConnections } from "../connections.js";
@@ -33,16 +33,19 @@ describe("createServerInTurn", () => {
 		await new Promise((resolve) => server.close(resolve));
 	});
 
+	async function serve(listener: RequestListener): Promise<void> {
+		server = createServerInTurn({}, listener);
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	}
+
 	/** A server whose answers end when told to, by the path of their requests. */
 	async function start(): Promise<Map<string | undefined, ServerResponse>> {
 		const answers = new Map<string | undefined, ServerResponse>();
-		const listener: RequestListener = (request, response) => {
+		await serve((request, response) => {
 			answers.set(request.url, response);
 			response.setHeader("Content-Length", 2);
 			response.write("ok");
-		};
-		server = createServerInTurn({}, listener);
-		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		});
 		return answers;
 	}
 
@@ -77,13 +80,30 @@ describe("createServerInTurn", () => {
 		expect(await ended).toBe("ECONNRESET");
 		expect([...answers.keys()]).toEqual(["/a"]);
 	});
+
+	it("reads one piece of a body, not two, before its route asks for it", async () => {
+		const requests: IncomingMessage[] = [];
+		await serve((request) => {
+			requests.push(request);
+		});
+		const { socket } = client();
+		const body = "x".repeat(1024 * 1024);
+		socket.write(
+			`POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+		);
+		await vi.waitFor(() => expect(requests[0]?.readableLength).toBeGreaterThan(0), PATIENCE);
+
+		// The time for a second one to be there, had it been read.
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(requests[0]?.readableLength).toBeLessThanOrEqual(80 * 1024);
+	});
 });
 
 describe("limitConnections", () => {
 	/** Connections as they come to a server with room for two. */
 	function opened() {
 		const connecting = new EventEmitter() as Server;
-		limitConnections(connecting, 2 * 96 * 1024 + 1);
+		limitConnections(connecting, 2 * 192 * 1024 + 1);
 		return (remoteAddress: string) => {
 			const addresses = { remoteAddress, localAddress: "172.18.0.2" };
 			const socket = Object.assign(new EventEmitter(), addresses, { destroy: vi.fn() });

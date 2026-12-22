@@ -2,10 +2,17 @@ import { createServer, type RequestListener, type Server, type ServerOptions } f
 import type { Socket } from "node:net";
 
 /**
- * What a connection takes apart from the bodies counted elsewhere (memory.ts),
- * at most: 15 KB while it waits or is refused, 75 KB once served a page.
+ * What a connection takes at most, apart from the bodies counted elsewhere
+ * (memory.ts): 15 KB while it is idle, 75 KB once served a page, and 160 KB, the
+ * kernel's part included, with a small body its client never ends.
  */
-const CONNECTION_MEMORY = 96 * 1024;
+const CONNECTION_MEMORY = 192 * 1024;
+
+/**
+ * What is read of a body before its route asks for it: a piece of 64 KB, the
+ * most that one read brings. Node's own figure, 64 KB, lets a second one in.
+ */
+const READ_AHEAD = 16 * 1024;
 
 /**
  * Connections taken past the limit from the machine itself: the health check of
@@ -50,7 +57,7 @@ export function limitConnections(server: Server, total: number): void {
 export const createServerInTurn = ((options: ServerOptions, listener: RequestListener): Server => {
 	/** The connections with a request that waits. */
 	const waiting = new WeakSet<Socket>();
-	return createServer(options, (request, response) => {
+	return createServer({ ...options, highWaterMark: READ_AHEAD }, (request, response) => {
 		if (response.socket) {
 			listener(request, response);
 			return;

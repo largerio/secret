@@ -294,7 +294,7 @@ nothing at all for 5 minutes is cut off. However many there are, they always
 leave room for a chunk to go up: uploads get slower, and don't stop.
 
 Pages, short notes and every other answer take room too when nobody reads
-them. The app takes about 1,000 connections at a time with 256 MB, and 2,400
+them. The app takes about 500 connections at a time with 256 MB, and 1,200
 with 512 MB. When unread answers fill its memory, every request waits its
 turn as large files do, except the [health probes](#health-probes). To keep
 one address from taking all the room, limit its connections at your reverse
