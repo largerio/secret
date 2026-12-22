@@ -61,7 +61,8 @@ function onManualCopy(): void {
 				{copied ? t("copied") : t("rv_copy_text")}
 			</button>
 		</div>
-		<div class="px-5 py-[18px]" bind:this={content}>
+		<!-- A table wider than the card scrolls in it: its last columns would be cut. -->
+		<div class="overflow-x-auto px-5 py-[18px]" bind:this={content}>
 			{#if mode === "markdown"}
 				<!-- Links in a note load as full pages: routed in place, the reader
 				     would keep this note's state under another note's address. -->

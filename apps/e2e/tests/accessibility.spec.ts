@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 import {
 	createNote,
 	expectNoA11yViolations,
@@ -11,6 +11,26 @@ import {
 // state with the shared flow helpers, waits for that state to settle, then runs
 // axe-core over the live DOM (WCAG 2.0/2.1 A + AA). Kept serial via the suite's
 // `workers: 1` config so single-read/burn notes don't contend.
+
+/** Scans a received note that holds all that Markdown gives a colour of its own. */
+async function expectAccessibleMarkdown(page: Page, context: BrowserContext, label: string) {
+	const shareUrl = await createNote(page, {
+		markdown: [
+			"# Title",
+			"Body with a [link](https://example.com), `code`, <kbd>Ctrl</kbd> and <mark>a mark</mark>.",
+			"> A quote",
+			"```\nlet a = 1;\n```",
+			"- item\n\n1. first\n\n- [x] done",
+			"| Login | Password |\n| --- | --- |\n| bob | hunter2 |",
+			"<figure>Figure<figcaption>Caption</figcaption></figure>",
+		].join("\n\n"),
+		maxReads: 3,
+	});
+	const reader = await context.newPage();
+	await revealNote(reader, shareUrl);
+	await expect(reader.locator(".prose kbd")).toBeVisible({ timeout: 15_000 });
+	await expectNoA11yViolations(reader, label);
+}
 
 test.describe("create page", () => {
 	test("initial state has no a11y violations", async ({ page }) => {
@@ -54,6 +74,10 @@ test.describe("dark theme", () => {
 	test("create page has no a11y violations", async ({ page }) => {
 		await gotoCreate(page);
 		await expectNoA11yViolations(page, "create page (dark)");
+	});
+
+	test("decrypted markdown content has no a11y violations", async ({ page, context }) => {
+		await expectAccessibleMarkdown(page, context, "note view (decrypted markdown, dark)");
 	});
 
 	test("share screen has no a11y violations", async ({ page }) => {
@@ -122,13 +146,6 @@ test.describe("note view", () => {
 	});
 
 	test("decrypted markdown content has no a11y violations", async ({ page, context }) => {
-		const shareUrl = await createNote(page, {
-			markdown: "# Title\n\nBody with a [link](https://example.com).",
-			maxReads: 3,
-		});
-		const reader = await context.newPage();
-		await revealNote(reader, shareUrl);
-		await expect(reader.locator(".prose")).toBeVisible({ timeout: 15_000 });
-		await expectNoA11yViolations(reader, "note view (decrypted markdown)");
+		await expectAccessibleMarkdown(page, context, "note view (decrypted markdown)");
 	});
 });

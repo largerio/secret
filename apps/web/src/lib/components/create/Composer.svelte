@@ -373,6 +373,8 @@ function onPaste(event: ClipboardEvent): void {
 	.preview {
 		min-height: 220px;
 		padding: 20px 22px;
+		/* For a wide table, as in the note once received (NoteContent). */
+		overflow-x: auto;
 	}
 
 	.md-bar {
