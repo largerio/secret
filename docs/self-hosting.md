@@ -297,9 +297,14 @@ leave room for a chunk to go up: uploads get slower, and don't stop.
 Pages, short notes and every other answer take room too when nobody reads
 them. The app takes about 500 connections at a time with 256 MB, and 1,200
 with 512 MB. When unread answers fill its memory, every request waits its
-turn as large files do, except the [health probes](#health-probes). To keep
-one address from taking all the room, limit its connections at your reverse
-proxy (`limit_conn` in Nginx, `inFlightReq` in Traefik).
+turn as large files do, except the [health probes](#health-probes).
+
+The app doesn't limit how many connections one address opens. Limit them at
+your reverse proxy: a hundred or so for each address is plenty. Without that,
+a few hundred opened on purpose can still take more memory than a small
+container has. Nginx does it with `limit_conn`. Traefik does with
+`inFlightReq`, whose `sourceCriterion` must be the client's address
+(`ipStrategy`): by default, it counts all the visitors of a site together.
 
 ---
 
