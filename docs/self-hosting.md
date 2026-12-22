@@ -303,8 +303,16 @@ The app doesn't limit how many connections one address opens. Limit them at
 your reverse proxy: a hundred or so for each address is plenty. Without that,
 a few hundred opened on purpose can still take more memory than a small
 container has. Nginx does it with `limit_conn`. Traefik does with
-`inFlightReq`, whose `sourceCriterion` must be the client's address
-(`ipStrategy`): by default, it counts all the visitors of a site together.
+`inFlightReq`, once told to count each address apart (`ipStrategy`): by
+default, it counts all the visitors of a site together. When visitors reach
+Traefik directly:
+
+```yaml
+labels:
+  - traefik.http.middlewares.secret-per-address.inflightreq.amount=100
+  - traefik.http.middlewares.secret-per-address.inflightreq.sourcecriterion.ipstrategy.depth=0
+  - traefik.http.routers.secret.middlewares=secret-per-address
+```
 
 ---
 
