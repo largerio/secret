@@ -115,12 +115,15 @@ ARG REVISION=""
 ARG RELEASE=""
 ENV BUILD_REVISION=$REVISION BUILD_RELEASE=$RELEASE
 
-# Node-based healthcheck avoids shipping curl (smaller image, less attack surface).
+# BusyBox's wget comes with the base image, and takes nothing: a Node process
+# took 24 MB of the container's memory at every probe. It must not go through a
+# proxy the environment names (-Y off), and only tries a name's first address,
+# hence 127.0.0.1.
 # Liveness, on the port the site is served on: the app answers. Not readiness:
 # proxies that route by Docker's health status, such as Traefik, drop an
 # unhealthy container, and a slow storage would take the whole site down, text
 # notes included. The deploy checks readiness on its own.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-	CMD node -e "fetch('http://localhost:'+(process.env.PORT||3000)+'/api/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+	CMD wget -q -Y off -T 2 -O /dev/null "http://127.0.0.1:${PORT:-3000}/api/health/live" || exit 1
 
 CMD ["sh", "entrypoint.sh"]

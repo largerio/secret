@@ -57,6 +57,18 @@ wait_ready() {
 	fail "$1 never got ready" "$1"
 }
 
+# Docker's own verdict, by the image's HEALTHCHECK: a deploy waits for it, and a
+# proxy may route by it.
+wait_healthy() {
+	local status
+	for _ in $(seq 30); do
+		status=$(docker inspect --format '{{.State.Health.Status}}' "$1")
+		if [ "$status" = "healthy" ]; then return; fi
+		sleep 2
+	done
+	fail "Docker finds $1 $status" "$1"
+}
+
 # A response whole, read before it is checked: grep -q leaving early would
 # break curl's pipe. Prints the status; the headers and the body are left in
 # $work/headers and $work/body.
@@ -210,6 +222,10 @@ logs=$(docker logs smoke-keyed 2>&1)
 for name in API_PORT API_HOST API_URL; do
 	grep -q "WARNING: $name is set" <<< "$logs" || fail "no warning that $name is no longer used" smoke-keyed
 done
+
+echo "--- Docker must find both healthy, on PORT and on 3000 ---"
+wait_healthy smoke
+wait_healthy smoke-keyed
 
 # The smallest container docs/self-hosting.md sizes ("Memory"). A refused write
 # must take none of it: read whole, a few of these are more than it is allowed,
