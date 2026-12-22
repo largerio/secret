@@ -16,7 +16,10 @@ describe("createDescription", () => {
 			c.header("Vary", "Origin");
 			await next();
 		});
-		app.get("/openapi.json", createDescription(describeApi));
+		app.get(
+			"/openapi.json",
+			createDescription("application/json", () => JSON.stringify(describeApi())),
+		);
 		expect(describeApi).not.toHaveBeenCalled();
 
 		for (const [accepted, encoding, read] of [

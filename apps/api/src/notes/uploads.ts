@@ -5,6 +5,7 @@ import {
 	UPLOAD_SESSION_TTL,
 	type UploadSessionMetadata,
 	uploadSessionAnyMetadataSchema,
+	uploadSessionFormat1MetadataSchema,
 } from "@largerio/secret-shared";
 import { asc, count, eq, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
@@ -19,6 +20,8 @@ import { sessionSettingsOf } from "./formats.js";
 import {
 	assertStorageAvailable,
 	assertWithinLimits,
+	leastSizeOf,
+	MESSAGE_OVERHEAD,
 	maxChunksOf,
 	type NotesLimits,
 } from "./limits.js";
@@ -155,6 +158,33 @@ export function createUploads(deps: UploadsDeps): Uploads {
 	}
 
 	/**
+	 * The room a chunk about to be stored needs: its size, less that of the copy
+	 * it replaces, or all that its note still lacks, when its size tells. A note
+	 * there is no room for is then refused at its first chunk: refused halfway,
+	 * what it had sent would hold the room left until its session expires. In
+	 * format 0 a chunk tells nothing of the others: the first, and each file's
+	 * last, are of any size.
+	 */
+	function roomToTake(session: typeof uploads.$inferSelect, index: number, size: number): number {
+		const sizes = sql`SUM(${uploadChunks.sizeBytes})`;
+		const copy = sql`${sizes} FILTER (WHERE ${uploadChunks.chunkIndex} = ${index})`;
+		// A scalar SELECT always yields one row.
+		const { stored, replaced } = db
+			.select({
+				stored: sql`COALESCE(${sizes}, 0)`.mapWith(Number),
+				replaced: sql`COALESCE(${copy}, 0)`.mapWith(Number),
+			})
+			.from(uploadChunks)
+			.where(eq(uploadChunks.uploadId, session.id))
+			.get() as { stored: number; replaced: number };
+		const tells =
+			index < session.chunkCount - 1 &&
+			parseJson(uploadSessionFormat1MetadataSchema, session.metadata) !== undefined;
+		const rest = tells ? leastSizeOf(session.chunkCount, size) - stored : 0;
+		return Math.max(size - replaced, rest);
+	}
+
+	/**
 	 * The length of each message a session received, in order: what its chunk
 	 * rows record, less what the server's layer added to each.
 	 */
@@ -179,9 +209,9 @@ export function createUploads(deps: UploadsDeps): Uploads {
 
 			assertWithinLimits(limits, settings);
 
-			// Refuse to open a session on a full instance — every chunk would be
-			// rejected anyway. Individual chunks are then checked as they arrive.
-			assertStorageAvailable(db, limits, 0);
+			// Refuse to open a session on a full instance: what the two layers add
+			// to its messages is all it says of its size (see roomToTake).
+			assertStorageAvailable(db, limits, settings.chunkCount * MESSAGE_OVERHEAD);
 
 			const uploadId = nanoid(UPLOAD_ID_LENGTH);
 			// The note's id comes first: its verifiers are sealed with it, and with
@@ -222,7 +252,7 @@ export function createUploads(deps: UploadsDeps): Uploads {
 			const stopWriting = startWriting(uploadId, index);
 			try {
 				const stored = await sealArriving(session.noteId, incoming);
-				assertStorageAvailable(db, limits, stored.length);
+				assertStorageAvailable(db, limits, roomToTake(session, index, stored.length));
 				await storage.saveChunk(session.noteId, index, stored);
 
 				// The session can end while the chunk is written: expired and swept

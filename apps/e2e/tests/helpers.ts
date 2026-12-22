@@ -211,6 +211,13 @@ export async function expectNoA11yViolations(page: Page, label: string): Promise
 			if (endless) animation.cancel();
 			else animation.finish();
 		}
+		// A card paints its border as part of its background, a gradient: axe can't
+		// tell the colour behind the words it holds, and passes them unread. Behind
+		// them, it is this one.
+		for (const card of document.querySelectorAll<HTMLElement>(".card")) {
+			card.style.transition = "none";
+			card.style.background = "var(--surface)";
+		}
 	});
 
 	const { violations } = await new AxeBuilder({ page })

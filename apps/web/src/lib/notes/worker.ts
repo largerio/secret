@@ -30,7 +30,8 @@ const BUSY_RETRIES = 20;
  * A client for one create or one read, which says when it waits to send a
  * request again, and why. A busy instance did nothing of the request, whatever
  * it was. After any other failure, it is sent again after each of `waits`: a
- * read has none, since it could spend two.
+ * read has none, since it could spend two. An instance whose storage has no
+ * room for the note won't find it meanwhile: the page says so at once.
  */
 function patientClient(
 	waits: ReadonlyArray<number>,
@@ -43,6 +44,9 @@ function patientClient(
 		retryBackoffMs: (attempt, error) => {
 			if (attempt === 1) {
 				interruptions = 0;
+			}
+			if (error instanceof SecretApiError && error.code === "storage_quota_exceeded") {
+				return undefined;
 			}
 			const busy = error instanceof SecretApiError && error.code === "server_busy";
 			const wait = busy ? (error.retryAfter ?? 5) * 1000 : waits[interruptions++];

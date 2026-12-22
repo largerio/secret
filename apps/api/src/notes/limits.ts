@@ -1,8 +1,10 @@
+import { SECRETSTREAM_ABYTES } from "@largerio/secret-crypto/client";
 import { sizeClass } from "@largerio/secret-shared";
 import type { AppConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import { exceedsQuota } from "../quota.js";
 import { NoteError } from "./errors.js";
+import { SEALED_CHUNK_OVERHEAD } from "./serverLayer.js";
 
 /** The operator's limits, from the instance's configuration. */
 export type NotesLimits = Pick<
@@ -50,6 +52,19 @@ export function maxChunksOf(limits: NotesLimits, format: 0 | 1, fileCount: numbe
 	return format === 1
 		? messages(sizeClass(limits.maxChunkedFileSize + HEAD_ALLOWANCE))
 		: messages(limits.maxChunkedFileSize) + 1 + fileCount;
+}
+
+/** What the client's layer, then the server's, add to each message of a session. */
+export const MESSAGE_OVERHEAD = SECRETSTREAM_ABYTES + SEALED_CHUNK_OVERHEAD;
+
+/**
+ * The least a format 1 note of `count` messages takes, one of which, but not
+ * the last, is stored in `size` bytes. The others are as long, the last holds
+ * a byte at least, and the body is a size class (PROTOCOL.md, "Messages").
+ */
+export function leastSizeOf(count: number, size: number): number {
+	const cut = Math.max(0, size - MESSAGE_OVERHEAD);
+	return sizeClass((count - 1) * cut + 1) + count * MESSAGE_OVERHEAD;
 }
 
 /** Refuses a write that would push the instance past its storage quota. */

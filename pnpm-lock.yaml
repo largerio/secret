@@ -56,9 +56,6 @@ importers:
       '@largerio/secret-shared':
         specifier: workspace:*
         version: link:../../packages/shared
-      '@scalar/hono-api-reference':
-        specifier: ^0.12.34
-        version: 0.12.34(hono@5.0.3)
       drizzle-orm:
         specifier: 1.0.0-rc.6
         version: 1.0.0-rc.6(@types/better-sqlite3@7.6.13)(better-sqlite3@12.9.0)(zod@4.6.7)
@@ -977,32 +974,6 @@ packages:
     resolution: {integrity: sha512-YYcodNoko0rmfbnCZIy5m9TXIHNy1c5AxtQBANLZqvUQCVY5EmV4rZNQes15IIk/xJg9ISV0FVie4IzdWTOe8Q==}
     cpu: [x64]
     os: [win32]
-
-  '@scalar/client-side-rendering@0.4.33':
-    resolution: {integrity: sha512-gR4EE9ZADIwxH8K+UwBpwHwvoYU6TqzDiZkBr0Ombzt2aCDDGVopNK6dnR0oOZ8EDR5pomd91ePmbpFTdxy/qQ==}
-    engines: {node: '>=22'}
-
-  '@scalar/helpers@0.21.5':
-    resolution: {integrity: sha512-cg2fDVn1+77nh1U7O7u1bhkMEptJVy9zO4dMiZkes6omK+5vZQqHnGEhpqNdw/yq3qiz1YUhenKI03WciEy35g==}
-    engines: {node: '>=22'}
-
-  '@scalar/hono-api-reference@0.12.34':
-    resolution: {integrity: sha512-xb7PUdh0rxoEGRNoA7ymd2OxNzRoTIiBOBxa/nvzeyjgatXki1OqJxoj1of/Q/E+ZyX77pAvAeEwPUpTK0N9WA==}
-    engines: {node: '>=22'}
-    peerDependencies:
-      hono: ^4.12.5 || ^5.0.0
-
-  '@scalar/schemas@0.25.0':
-    resolution: {integrity: sha512-JszcFZLq1K5S5TogXQOWl5JZVwJCCuIv1nADZ4/9ovoR+UVLW0JqgUaNJ4qtHiYvW9U+uXRyYFVlh3xMkMpq5w==}
-    engines: {node: '>=22'}
-
-  '@scalar/types@0.37.0':
-    resolution: {integrity: sha512-rZXKK++qjr9Lu2/LSosY816lCghKKWv6OP5wGPYQRaLf1b3uStu8C1H6bw6BbXbn7ED7XIhK4ah7IM/qKscJDg==}
-    engines: {node: '>=22'}
-
-  '@scalar/validation@0.6.11':
-    resolution: {integrity: sha512-v2o8UbLkD6lg72IQU5K92vv0Jm/lfrx+qm2Vs34bMUETJysqMxWPvh76I93NRJOrw1jJYkPrUkIFiTyyLIP0BA==}
-    engines: {node: '>=20'}
 
   '@smithy/core@3.43.3':
     resolution: {integrity: sha512-rCI4izVySauHo8TDsINIL/iaNoobsAG3jDJC+7+vDv7z1m5RCDaVR7kD5LbACVAG6f2Q62O6D5YOPYQsIUputw==}
@@ -2104,10 +2075,6 @@ packages:
     resolution: {integrity: sha512-2YU/U7NOZETqZwyug2CM/tGF361yMEq6XwRvs1pArKGUixpLTbPKUN8oFuDi26Vtzj0QDuullT3NEAuRW4j0FQ==}
     engines: {node: '>=18'}
 
-  tagged-tag@1.0.0:
-    resolution: {integrity: sha512-yEFYrVhod+hdNyx7g5Bnkkb0G6si8HJurOoOEgC8B/O0uXLHlaey/65KRv6cuWBNhBgHKAROVpc7QyYqE5gFng==}
-    engines: {node: '>=20'}
-
   tailwindcss@4.3.5:
     resolution: {integrity: sha512-FcQk9BuffmEHJP2G0XmB2SplU1aLTI7j07Kunk+U74Ny+XiWOtzXz9aujFZ/avntw1e2cOv/3PkgzflQ7gX2vQ==}
 
@@ -2200,10 +2167,6 @@ packages:
 
   tunnel-agent@0.6.0:
     resolution: {integrity: sha512-McnNiV1l8RYeY8tBgEpuodCC1mLUdbSN+CYBL7kJsJNInOP8UjDDEwdk6Mw60vdLLrr5NHKZhMAOSrR2NZuQ+w==}
-
-  type-fest@5.10.0:
-    resolution: {integrity: sha512-NoSdpq/WEiAg5sjmBkmV/hfxv6HJH4NqPNrqjtSO5CwRmpsDfaf4begxW34KdJykH/l1yHtwBWQkCRdoXO8mPA==}
-    engines: {node: '>=20'}
 
   typescript@6.0.3:
     resolution: {integrity: sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==}
@@ -3021,35 +2984,6 @@ snapshots:
 
   '@rollup/rollup-win32-x64-msvc@4.71.1':
     optional: true
-
-  '@scalar/client-side-rendering@0.4.33':
-    dependencies:
-      '@scalar/helpers': 0.21.5
-      '@scalar/schemas': 0.25.0
-      '@scalar/types': 0.37.0
-      '@scalar/validation': 0.6.11
-
-  '@scalar/helpers@0.21.5': {}
-
-  '@scalar/hono-api-reference@0.12.34(hono@5.0.3)':
-    dependencies:
-      '@scalar/client-side-rendering': 0.4.33
-      hono: 5.0.3
-
-  '@scalar/schemas@0.25.0':
-    dependencies:
-      '@scalar/helpers': 0.21.5
-      '@scalar/types': 0.37.0
-      '@scalar/validation': 0.6.11
-
-  '@scalar/types@0.37.0':
-    dependencies:
-      '@scalar/helpers': 0.21.5
-      nanoid: 6.0.2
-      type-fest: 5.10.0
-      zod: 4.6.7
-
-  '@scalar/validation@0.6.11': {}
 
   '@smithy/core@3.43.3':
     dependencies:
@@ -3995,8 +3929,6 @@ snapshots:
     transitivePeerDependencies:
       - '@typescript-eslint/types'
 
-  tagged-tag@1.0.0: {}
-
   tailwindcss@4.3.5: {}
 
   tapable@2.3.6: {}
@@ -4096,10 +4028,6 @@ snapshots:
     dependencies:
       safe-buffer: 5.2.1
     optional: true
-
-  type-fest@5.10.0:
-    dependencies:
-      tagged-tag: 1.0.0
 
   typescript@6.0.3: {}
 

@@ -93,6 +93,9 @@ Schema change: edit `apps/api/src/db/schema.ts`, run `pnpm db:generate` in
 - `src/routes/`: thin handlers. Every route goes through `app.openapi`, with
   its schema in `routes/notes/openapi-routes.ts`. Write auth (proof of work or
   API key) is middleware on the write routes, before validation.
+  `reference.ts` writes `/api/v1/docs` from the OpenAPI document, a page
+  without scripts: `reference.test.ts` fails when the document holds a
+  keyword the page doesn't know.
 - `src/middleware/`: rate limits (`rateLimit.ts`, client address from
   `ADDRESS_HEADER`/`XFF_DEPTH` or `TRUSTED_PROXIES`), security headers
   (`security.ts`), problem details (`problem.ts`), request id and logs

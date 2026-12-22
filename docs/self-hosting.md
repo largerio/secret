@@ -231,7 +231,7 @@ are the ones you're most likely to need:
 | `MAX_FILE_SIZE` | `10485760` | Lowers the body limit of a note sent in one request, two chunks plus 1 MB, to `MAX_FILE_SIZE × MAX_FILES_PER_NOTE` plus 1 MB when that is less. Larger notes go up in chunks, so there's rarely a reason to change it |
 | `CHUNK_SIZE` | `4194304` | The size of those chunks (4 MB). The web app follows it; SDK clients must pass the same value as `chunkSize`. Larger chunks take more [memory](#memory) |
 | `MAX_EXPIRY` | `2592000` | The longest a note can live, in seconds (30 days). It can only be lowered, to 300 at least |
-| `STORAGE_QUOTA_BYTES` | `0` | The total room for encrypted notes, `0` for no limit. Past it, writes get `507` until notes expire or are deleted. Usage shows in the [metrics](#metrics) |
+| `STORAGE_QUOTA_BYTES` | `0` | The total room for encrypted notes, `0` for no limit. A note it has no room for gets `507`, until others expire or are deleted. Usage shows in the [metrics](#metrics) |
 | `STORAGE_RECONCILE` | `true` | The daily sweep that deletes stored files no note points to. It needs a bucket or `FILES_PATH` used by this instance alone: see [Storage cleanup](#storage-cleanup) |
 | `API_KEY`, `API_KEY_1`, `API_KEY_2`… | — | [API keys](#api-keys-for-the-sdk) for scripts, the SDK and the command line, 32 characters at least |
 | `…_FILE` | — | Reads a secret from a file: see [Secrets in files](#secrets-in-files) |

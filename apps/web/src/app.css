@@ -138,11 +138,24 @@
 	--tw-prose-quotes: var(--muted);
 	--tw-prose-quote-borders: var(--line);
 	--tw-prose-captions: var(--faint);
+	--tw-prose-kbd: var(--text);
+	--tw-prose-kbd-shadows: var(--line-strong);
 	--tw-prose-code: var(--text);
 	--tw-prose-pre-code: var(--text);
 	--tw-prose-pre-bg: var(--soft);
 	--tw-prose-th-borders: var(--line-strong);
 	--tw-prose-td-borders: var(--line);
+
+	/* A long address stays in the card. Not "anywhere": a table would take it
+	   as leave to squeeze its columns below their words. */
+	overflow-wrap: break-word;
+}
+
+/* A link that would lead nowhere is but words (renderMarkdown). */
+.prose a:not([href]) {
+	color: inherit;
+	font-weight: inherit;
+	text-decoration: none;
 }
 
 /* ---------- Base ---------- */

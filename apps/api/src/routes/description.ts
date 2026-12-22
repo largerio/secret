@@ -6,15 +6,15 @@ interface Description extends Pick<EncodedBody, "body"> {
 }
 
 /**
- * Serves the API's description (OpenAPI), written and compressed once, for the
- * first request that asks for it. Nothing here is compressed per request: each
- * compression holds 256 KB until its client has read the answer.
+ * Serves the API's description, as OpenAPI or as a page, written and compressed
+ * once, for the first request that asks for it. Nothing here is compressed per
+ * request: each compression holds 256 KB until its client has read the answer.
  */
-export function createDescription(describe: () => object): Handler {
+export function createDescription(contentType: string, describe: () => string): Handler {
 	let written: Description | undefined;
 	const write = (): Description => {
-		const body = new TextEncoder().encode(JSON.stringify(describe()));
-		return { body, encodings: compressedCopies(body, "application/json") };
+		const body = new TextEncoder().encode(describe());
+		return { body, encodings: compressedCopies(body, contentType) };
 	};
 	return (c) => {
 		written ??= write();
@@ -23,6 +23,6 @@ export function createDescription(describe: () => object): Handler {
 		if (copy) {
 			c.header("Content-Encoding", copy.encoding);
 		}
-		return c.body(copy?.body ?? written.body, 200, { "Content-Type": "application/json" });
+		return c.body(copy?.body ?? written.body, 200, { "Content-Type": contentType });
 	};
 }

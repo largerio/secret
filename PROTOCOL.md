@@ -359,6 +359,8 @@ bytes.
    many bytes of files, with 524,288 bytes of room for the head
    ([Instance limits](#instance-limits)). More is refused with `400`.
 
+   An instance whose storage quota is full answers `507`.
+
 2. Send each message, with `index` counting from 0:
 
    ```
@@ -372,6 +374,12 @@ bytes.
    body. Otherwise it answers `200` with `{"received": true}`. Sending a
    message again replaces it, once the first upload has been answered. While
    the message is still being written, sending it again answers `409`.
+
+   An instance with a storage quota answers `507` when the note doesn't fit
+   in the room that is left. The length of any message but the last gives the
+   least the whole note can take, so most notes that are too large are refused
+   at their first message. The message can be sent again once there is room,
+   for as long as the session lasts.
 
 3. Close the session, with an empty body:
 
@@ -782,7 +790,7 @@ know falls back on the status.
 | `note_corrupted` | 500 | A note the server can't open |
 | `upload_corrupted` | 500 | An upload session the server can't read |
 | `server_busy` | 503 | The instance had no room in memory, after a wait: for the request's body, for the note to serve, or for any request at all while many answers are left unread. Nothing was stored or spent, [proof of work](#proof-of-work) included: the same request can be sent again |
-| `storage_quota_exceeded` | 507 | The instance's storage quota is full |
+| `storage_quota_exceeded` | 507 | The instance's storage quota leaves no room for the note |
 
 A `429` carries `Retry-After`, in seconds, and so does a `server_busy`.
 Requests are counted per address and per kind (creates, reads, `/exists`,
@@ -1093,10 +1101,12 @@ Content-Type: application/json
 
 `chunkCount` is the number of messages, head included. `clientNonce` isn't
 used by chunked notes, but it is required. The other fields are those of a
-single-shot note. `/init` refuses with `400` a note of more than
-`maxChunkedFileSize` divided by `chunkSize` messages, rounded up, head
-included. The server checks the length of neither the stream header nor the
-salt. Messages and `/complete` work as in format 1.
+single-shot note. `/init` refuses with `400` more messages than
+`maxChunkedFileSize` divided by `chunkSize`, rounded up, plus one for the
+head and one per file. The server checks the length of neither the stream
+header nor the salt. Messages and `/complete` work as in format 1, but a
+storage quota counts one message at a time: its length says nothing of the
+others.
 
 To read the note:
 

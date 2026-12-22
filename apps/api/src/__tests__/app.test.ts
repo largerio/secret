@@ -306,9 +306,11 @@ describe("createApp — versioned API", () => {
 		const doc = (await res.json()) as {
 			openapi: string;
 			info: { title: string; version: string };
+			servers: unknown;
 			paths: Record<string, unknown>;
 		};
 		expect(doc.openapi).toBe("3.1.0");
+		expect(doc.servers).toEqual([{ url: "/api/v1" }]);
 		expect(doc.info.title).toBe("Secret API");
 		expect(doc.info.version).toBe("unknown");
 		// Every notes endpoint must be documented, including the binary/multipart
@@ -350,7 +352,7 @@ describe("createApp — versioned API", () => {
 		const app = makeApp();
 		for (const [path, encoding] of [
 			["/api/v1/openapi.json", "gzip"],
-			["/api/v1/docs", null],
+			["/api/v1/docs", "gzip"],
 			["/api/v1/config", null],
 			["/api/nope", null],
 			["/robots.txt", null],
@@ -401,10 +403,18 @@ describe("createApp — versioned API", () => {
 		expect(found?.properties["readCount"]?.description).toContain("maxReads - readCount");
 	});
 
-	it("serves the Scalar docs page", async () => {
-		const res = await makeApp().request("/api/v1/docs");
+	it("serves the reference as a page, under the policy of the rest of the API", async () => {
+		const app = makeApp();
+		const res = await app.request("/api/v1/docs");
+
 		expect(res.status).toBe(200);
-		expect(res.headers.get("content-type")).toContain("text/html");
+		expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+		const policy = res.headers.get("content-security-policy");
+		expect(policy).toContain("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; ");
+		expect(policy).toBe(
+			(await app.request("/api/v1/openapi.json")).headers.get("content-security-policy"),
+		);
+		expect(await res.text()).toContain("<title>Secret API");
 	});
 
 	it("wires the notes routes (exists probe responds)", async () => {
