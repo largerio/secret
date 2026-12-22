@@ -23,6 +23,9 @@ const CODE_OF_STATUS: Readonly<Partial<Record<number, string>>> = {
 	500: "internal_error",
 };
 
+/** Seconds a `server_busy` asks to wait: its request waited for room already. */
+const BUSY_RETRY_AFTER = "5";
+
 export function codeOfStatus(status: number): string {
 	return CODE_OF_STATUS[status] ?? (status >= 500 ? "internal_error" : "invalid_request");
 }
@@ -58,5 +61,8 @@ export function problem(
 		error: detail,
 		...extra,
 	};
-	return c.body(JSON.stringify(body), status, { "Content-Type": PROBLEM_CONTENT_TYPE });
+	return c.body(JSON.stringify(body), status, {
+		"Content-Type": PROBLEM_CONTENT_TYPE,
+		...(code === "server_busy" ? { "Retry-After": BUSY_RETRY_AFTER } : {}),
+	});
 }

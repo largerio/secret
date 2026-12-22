@@ -12,6 +12,7 @@ import { type AppConfig, parseConfig } from "../config.js";
 import { type AppDatabase, createDatabase } from "../db/index.js";
 import { DEFAULT_BODY_LIMIT } from "../middleware/bodyLimit.js";
 import { LocalStorage } from "../storage/local.js";
+import { countedBody, streamed } from "./bodies.js";
 import { problemOf } from "./problems.js";
 
 // Avoid initializing the real Cap PoW subsystem; app assembly only needs the
@@ -358,11 +359,20 @@ describe("createApp — versioned API", () => {
 
 describe("createApp — body limits", () => {
 	const oversized = "x".repeat(1_200_000); // > maxFileSize*maxFilesPerNote + 1MB
+	const authorized = { "X-Cap-Token": "valid" };
+
+	/** A form around `data`, as the SDK sends a note with files. */
+	function formOf(data: string): FormData {
+		const form = new FormData();
+		form.append("metadata", "{}");
+		form.append("data", new Blob([data]));
+		return form;
+	}
 
 	it("rejects an oversized JSON note with 413", async () => {
 		const res = await makeApp().request("/api/v1/notes", {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: { ...authorized, "Content-Type": "application/json" },
 			body: oversized,
 		});
 		expect(res.status).toBe(413);
@@ -372,10 +382,23 @@ describe("createApp — body limits", () => {
 	it("rejects an oversized multipart upload with 413", async () => {
 		const res = await makeApp().request("/api/v1/notes/upload", {
 			method: "POST",
-			body: oversized,
+			headers: authorized,
+			body: formOf(oversized),
 		});
 		expect(res.status).toBe(413);
 		expect(await res.json()).toEqual(problemOf(413, "payload_too_large", "Payload too large"));
+	});
+
+	it("rejects a form it cannot read with 400", async () => {
+		const res = await makeApp().request("/api/v1/notes/upload", {
+			method: "POST",
+			headers: { ...authorized, "Content-Type": "multipart/form-data; boundary=x" },
+			body: "not a form",
+		});
+		expect(res.status).toBe(400);
+		expect(await res.json()).toEqual(
+			problemOf(400, "invalid_request", "Malformed form in request body"),
+		);
 	});
 
 	it("rejects an oversized upload init with 413", async () => {
@@ -400,13 +423,69 @@ describe("createApp — body limits", () => {
 		expect(res.status).toBe(413);
 	});
 
-	it("rejects an oversized chunk with 413", async () => {
-		const res = await makeApp().request("/api/v1/notes/upload/session-id/chunks/0", {
-			method: "PUT",
-			body: "x".repeat(4096), // > chunkSize + 1024
+	it("rejects an oversized chunk with 413, its length declared or not", async () => {
+		const app = makeApp();
+		const opened = await app.request("/api/v1/notes/upload/init", {
+			method: "POST",
+			headers: { ...authorized, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				clientNonce: randomBytes(24).toString("base64"),
+				streamHeader: randomBytes(24).toString("base64"),
+				hasPassword: false,
+				expiresIn: 3600,
+				maxReads: 1,
+				fileCount: 1,
+				chunkCount: 1,
+			}),
 		});
-		expect(res.status).toBe(413);
-		expect(await res.json()).toEqual(problemOf(413, "chunk_too_large", "Chunk too large"));
+		expect(opened.status).toBe(201);
+		const { uploadId } = (await opened.json()) as { uploadId: string };
+		for (const headers of [{}, { "Content-Length": "4096" }]) {
+			const res = await app.request(`/api/v1/notes/upload/${uploadId}/chunks/0`, {
+				method: "PUT",
+				headers: { "X-Chunk-Hash": "0".repeat(64), ...headers },
+				body: "x".repeat(4096), // > chunkSize + 1024
+			});
+			expect(res.status).toBe(413);
+			expect(await res.json()).toEqual(problemOf(413, "chunk_too_large", "Chunk too large"));
+		}
+	});
+
+	// What a request costs before anyone proved anything: nothing is read.
+	it.each([
+		["POST", "/api/v1/notes", { "Content-Type": "application/json" }, 401],
+		["POST", "/api/v1/notes/upload", { "Content-Type": "multipart/form-data; boundary=x" }, 401],
+		["POST", "/api/v1/notes/upload/init", { "Content-Type": "application/json" }, 401],
+		["PUT", `/api/v1/notes/upload/${"a".repeat(32)}/chunks/0`, { "X-Chunk-Hash": "0" }, 400],
+		[
+			"PUT",
+			`/api/v1/notes/upload/${"a".repeat(32)}/chunks/0`,
+			{ "X-Chunk-Hash": "0".repeat(64) },
+			404,
+		],
+		["POST", "/api/v1/nothing-here", {}, 404],
+		["POST", "/api/v1/notes", { ...authorized, "Content-Type": "text/plain" }, 415],
+	])("answers %s %s %o with %i, its body unread", async (method, path, headers, status) => {
+		const body = countedBody(new Uint8Array(200_000));
+		const res = await makeApp().request(path, streamed(body.stream, { method, headers }));
+
+		expect(res.status).toBe(status);
+		expect(body.reads()).toBe(0);
+	});
+
+	it("answers 429 with the body unread", async () => {
+		// The create bound is 30 a minute; a 0.1 multiplier rounds it up to 3.
+		const app = makeApp(buildConfig({ rateLimitMultiplier: 0.1 }));
+		const create = (body: ReadableStream<Uint8Array>) =>
+			app.request("/api/v1/notes", streamed(body, { method: "POST", headers: authorized }));
+		for (let i = 0; i < 3; i++) {
+			expect((await create(countedBody(new Uint8Array(1)).stream)).status).not.toBe(429);
+		}
+		const body = countedBody(new Uint8Array(200_000));
+		const refused = await create(body.stream);
+
+		expect(refused.status).toBe(429);
+		expect(body.reads()).toBe(0);
 	});
 });
 

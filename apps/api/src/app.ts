@@ -1,3 +1,4 @@
+import { totalmem } from "node:os";
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { CAP_CHALLENGE_EXPIRES_MS, CAP_CHALLENGE_SIZE } from "@largerio/secret-shared";
 import { INSTANCE_LIMITS } from "@largerio/secret-shared/site";
@@ -9,6 +10,7 @@ import { type AppConfig, pageConfigOf } from "./config.js";
 import type { AppDatabase } from "./db/index.js";
 import { createHealthCheck, createReadiness } from "./health.js";
 import { type Logger, log } from "./logger.js";
+import { createMemory, type Memory, memoryTotal } from "./memory.js";
 import {
 	type AppMetrics,
 	createMetrics,
@@ -16,7 +18,7 @@ import {
 	createRequestMetrics,
 } from "./metrics.js";
 import { createWriteAuth } from "./middleware/auth.js";
-import { createBodyLimits } from "./middleware/bodyLimit.js";
+import { bodyLimitsOf, createBodyLimits } from "./middleware/bodyLimit.js";
 import { createCloseAfterError } from "./middleware/connection.js";
 import { createErrorHandler } from "./middleware/errorHandler.js";
 import { problem } from "./middleware/problem.js";
@@ -60,6 +62,8 @@ export interface CreateAppDeps {
 	 * storage, the sweep); a fresh registry by default.
 	 */
 	readonly metrics?: AppMetrics;
+	/** What large bodies may take; sized to the process's memory by default. */
+	readonly memory?: Memory;
 	/** Version and revision, read at startup (readBuildInfo). */
 	readonly build?: BuildInfo;
 	/** The web app (loadSite), served beside the API; without it, the API alone. */
@@ -91,6 +95,11 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const build = deps.build ?? UNKNOWN_BUILD;
 	const metrics =
 		deps.metrics ?? createMetrics({ db, build, quotaBytes: config.storageQuotaBytes, logger });
+	const memory =
+		deps.memory ??
+		createMemory({
+			total: memoryTotal({ constrained: process.constrainedMemory(), physical: totalmem() }),
+		});
 
 	// robots.txt and the sitemap: the API's, though outside /api/.
 	const crawlers = createCrawlerRoutes(config.appUrl);
@@ -128,13 +137,7 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	// Around the limits and the auth below, which answer before reading a body.
 	app.use("*", createCloseAfterError());
 
-	app.use(
-		"*",
-		createBodyLimits({
-			note: config.maxFileSize * config.maxFilesPerNote + 1024 * 1024,
-			chunk: config.chunkSize + 1024, // chunk + overhead
-		}),
-	);
+	app.use("*", createBodyLimits(bodyLimitsOf(config), memory));
 
 	// Per-IP rate limits, one bound per endpoint class:
 	//   create   30/min — the scarcest resource (every call stores a new note)

@@ -118,6 +118,33 @@ export function createUploads(deps: UploadsDeps): Uploads {
 		};
 	}
 
+	/**
+	 * Seals a chunk as it arrives, and refuses one that is not what its request
+	 * announced before anything is stored.
+	 */
+	async function sealArriving(noteId: string, incoming: IncomingChunk): Promise<Buffer> {
+		const longest = limits.chunkSize + SECRETSTREAM_ABYTES;
+		const room = Math.min(incoming.length ?? longest, longest);
+		const sealing = serverLayer.sealChunk(noteId, room);
+		const digest = createHash("sha256");
+		let received = 0;
+		for await (const bytes of incoming.readBody()) {
+			received += bytes.byteLength;
+			if (received > room) {
+				throw new NoteError("chunk_too_large");
+			}
+			digest.update(bytes);
+			sealing.add(bytes);
+		}
+		if (received === 0) {
+			throw new NoteError("chunk_empty");
+		}
+		if (digest.digest("hex") !== incoming.hash) {
+			throw new NoteError("chunk_hash_mismatch");
+		}
+		return sealing.finish();
+	}
+
 	/** The upload session, refused once it has expired. */
 	function findLiveSession(uploadId: string) {
 		const session = db.select().from(uploads).where(eq(uploads.id, uploadId)).get();
@@ -183,7 +210,8 @@ export function createUploads(deps: UploadsDeps): Uploads {
 			return { uploadId, expiresAt };
 		},
 
-		async receiveChunk({ uploadId, index, hash, readBody }) {
+		async receiveChunk(incoming) {
+			const { uploadId, index } = incoming;
 			const session = findLiveSession(uploadId);
 			if (index >= session.chunkCount) {
 				throw new NoteError("chunk_out_of_range");
@@ -193,18 +221,7 @@ export function createUploads(deps: UploadsDeps): Uploads {
 			// refused, the session is not completed, nor the chunk written twice.
 			const stopWriting = startWriting(uploadId, index);
 			try {
-				const chunk = Buffer.from(await readBody());
-				if (chunk.byteLength === 0) {
-					throw new NoteError("chunk_empty");
-				}
-				if (chunk.byteLength > limits.chunkSize + SECRETSTREAM_ABYTES) {
-					throw new NoteError("chunk_too_large");
-				}
-				if (createHash("sha256").update(chunk).digest("hex") !== hash) {
-					throw new NoteError("chunk_hash_mismatch");
-				}
-
-				const stored = serverLayer.sealChunk(session.noteId, chunk);
+				const stored = await sealArriving(session.noteId, incoming);
 				assertStorageAvailable(db, limits, stored.length);
 				await storage.saveChunk(session.noteId, index, stored);
 

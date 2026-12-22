@@ -1,5 +1,10 @@
 import { createHash, createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
-import { serverDecrypt, serverEncrypt } from "@largerio/secret-crypto/server";
+import {
+	type ServerEncryption,
+	serverDecrypt,
+	serverEncrypt,
+	startServerEncryption,
+} from "@largerio/secret-crypto/server";
 import type { ReadVerifiers, SealedVerifier, SealedVerifiers, VerifierRole } from "./types.js";
 
 const IV_LENGTH = 12;
@@ -39,8 +44,11 @@ export interface ServerLayer {
 		ciphertext: Buffer,
 	): { readonly sealed: Buffer; readonly iv: Buffer };
 	openSingleShot(noteId: string, sealed: Buffer, iv: Buffer): Buffer;
-	/** Seals one chunk of a chunked note, its IV in front. */
-	sealChunk(noteId: string, chunk: Buffer): Buffer;
+	/**
+	 * Seals one chunk of a chunked note, its IV in front, as its bytes arrive:
+	 * `length` of them at most. The chunk itself is never held whole.
+	 */
+	sealChunk(noteId: string, length: number): Pick<ServerEncryption, "add" | "finish">;
 	openChunk(noteId: string, stored: Buffer): Buffer;
 	/**
 	 * A writer's verifiers as the note's row keeps them, each bound to its role,
@@ -99,9 +107,12 @@ export function createServerLayer(serverKey: Buffer): ServerLayer {
 			return serverDecrypt(sealed, iv, serverKey, Buffer.from(noteId));
 		},
 
-		sealChunk(noteId, chunk) {
-			const { encrypted, iv } = serverEncrypt(chunk, serverKey, Buffer.from(noteId));
-			return Buffer.concat([iv, encrypted]);
+		sealChunk(noteId, length) {
+			return startServerEncryption(serverKey, {
+				capacity: length,
+				aad: Buffer.from(noteId),
+				ivInFront: true,
+			});
 		},
 
 		openChunk(noteId, stored) {

@@ -43,8 +43,9 @@ export function createErrorHandler(
 			exception instanceof ProblemException ? exception.code : codeOfStatus(exception.status);
 
 		if (err instanceof HTTPException && err.status !== 500) {
-			// A refusal, an instance out of space (507) included: deliberate and
-			// client-safe, so not logged. Under DEBUG, a cause it carries is.
+			// A refusal, an instance out of memory (503) or of space (507) included:
+			// deliberate and client-safe, so not logged. Under DEBUG, a cause it
+			// carries is.
 			if (options.debug && err.cause !== undefined) {
 				logger.error("http exception", {
 					requestId,

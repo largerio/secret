@@ -16,7 +16,7 @@ BASE=http://localhost:10000
 
 work=$(mktemp -d)
 chmod 755 "$work"
-trap 'docker rm -f smoke smoke-keyed > /dev/null 2>&1 || true; rm -rf "$work"' EXIT
+trap 'docker rm -f smoke smoke-keyed smoke-small > /dev/null 2>&1 || true; rm -rf "$work"' EXIT
 
 fail() {
 	echo "FAIL: $1"
@@ -210,3 +210,23 @@ logs=$(docker logs smoke-keyed 2>&1)
 for name in API_PORT API_HOST API_URL; do
 	grep -q "WARNING: $name is set" <<< "$logs" || fail "no warning that $name is no longer used" smoke-keyed
 done
+
+# The smallest container docs/self-hosting.md sizes ("Memory"). A refused write
+# must take none of it: read whole, a few of these are more than it is allowed,
+# and the kernel would kill it.
+echo "--- in 256 MB, large writes without a token must be refused unread ---"
+docker run -d --name smoke-small --memory 256m --memory-swap 256m -p 10002:3000 \
+	-e "SERVER_ENCRYPTION_KEY=$(openssl rand -base64 32)" "$IMAGE" > /dev/null
+wait_ready smoke-small 10002
+for i in $(seq 10); do
+	# From stdin: their length is not declared.
+	head -c 100000000 /dev/zero | curl -sS -o /dev/null -w '%{http_code}\n' -X POST \
+		-H "Content-Type: application/json" -T - http://localhost:10002/api/v1/notes \
+		> "$work/refused-$i" 2> /dev/null &
+done
+wait
+state=$(docker inspect --format '{{.State.Status}}, OOMKilled {{.State.OOMKilled}}' smoke-small)
+[ "$state" = "running, OOMKilled false" ] || fail "the container is $state" smoke-small
+curl -fsS http://localhost:10002/api/health/live > /dev/null || fail "it no longer answers" smoke-small
+codes=$(sort "$work"/refused-* | uniq -c | xargs)
+[ "$codes" = "10 401" ] || fail "the writes were answered [$codes], expected 10 401" smoke-small

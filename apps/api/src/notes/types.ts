@@ -151,10 +151,12 @@ export interface IncomingChunk {
 	readonly index: number;
 	/** Lower-case hex SHA-256 the client gave for the chunk. */
 	readonly hash: string;
+	/** The chunk's length, when its request declares it. */
+	readonly length?: number | undefined;
 	/**
-	 * Reads the chunk itself. Called once the session and the index are
-	 * known to be valid, so a refused request is answered before its body is
-	 * read.
+	 * Reads the chunk itself, as it arrives. Called once the session and the
+	 * index are known to be valid, so a refused request is answered before its
+	 * body is read.
 	 */
-	readonly readBody: () => Promise<ArrayBuffer>;
+	readonly readBody: () => AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
 }

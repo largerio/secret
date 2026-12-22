@@ -323,8 +323,10 @@ Both endpoints answer `201` with `{"id", "expiresAt", "deleteToken"}`. The
 size limits:
 
 - A note without files is limited to 524,288 bytes of ciphertext.
-- Any request is limited to the instance's `maxFileSize × maxFilesPerNote`,
-  plus 1 MiB.
+- Any request is limited to twice the instance's `chunkSize`, or twice
+  4,194,304 bytes if that is more, plus 1 MiB: 9 MiB by default. An instance
+  whose `maxFileSize × maxFilesPerNote` is lower is limited to that, plus
+  1 MiB. A larger note goes in an [upload session](#in-an-upload-session).
 - A message too long for a read to [frame](#proof-of-reading) is refused
   with `413`.
 
@@ -708,7 +710,7 @@ returns the limits a client should respect before uploading:
 
 | Field | Meaning |
 |-------|---------|
-| `maxFileSize` | Sets the size limit of a note sent in one request: `maxFileSize × maxFilesPerNote`, plus 1 MiB. |
+| `maxFileSize` | With `maxFilesPerNote`, lowers the size limit of a note sent [in one request](#in-one-request). It doesn't limit a file. |
 | `maxFilesPerNote` | The highest `fileCount`. |
 | `maxExpiry` | The highest `expiresIn`, in seconds. |
 | `chunkSize` | The largest message plaintext in an upload session, in bytes. A positive integer, no larger than `maxChunkedFileSize`, and no larger than 4,294,967,278, so that a message's length, its 17-byte tag included, fits in 4 bytes. |
@@ -773,13 +775,14 @@ know falls back on the status.
 | `internal_error` | 500 | A server error |
 | `note_corrupted` | 500 | A note the server can't open |
 | `upload_corrupted` | 500 | An upload session the server can't read |
+| `server_busy` | 503 | A request body the instance had no room for in memory, after a wait. Nothing was stored: the same request can be sent again |
 | `storage_quota_exceeded` | 507 | The instance's storage quota is full |
 
-A `429` carries `Retry-After`, in seconds. Requests are counted per address
-and per kind (creates, reads, `/exists`, message uploads, and the
-[proof of work](#proof-of-work)), writes with an API key included. A refused
-request spends nothing, so a message refused in the middle of an upload
-session can be sent again once the wait is over.
+A `429` carries `Retry-After`, in seconds, and so does a `server_busy`.
+Requests are counted per address and per kind (creates, reads, `/exists`,
+message uploads, and the [proof of work](#proof-of-work)), writes with an API
+key included. A refused request spends nothing, so a message refused in the
+middle of an upload session can be sent again once the wait is over.
 
 ## What the server learns
 

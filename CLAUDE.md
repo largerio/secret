@@ -28,7 +28,7 @@ app's static build.
   `ProblemException` with its status by `routes/notes/errorStatus.ts`), and
   the route schemas' `defaultHook` for validation. A new code goes in
   PROTOCOL.md's "Errors" table. Never leak internal details. A 500 is
-  logged with an `errorId`; refusals (4xx, 507) aren't logged.
+  logged with an `errorId`; refusals (4xx, 503, 507) aren't logged.
 - **Docs describe the current version only**; history goes in
   `CHANGELOG.md`. A user-visible app change adds an entry under
   `[Unreleased]` in `CHANGELOG.md`. An SDK or CLI change adds a changeset

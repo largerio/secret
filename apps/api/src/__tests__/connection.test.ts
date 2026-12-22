@@ -9,7 +9,9 @@ import "@hono/zod-openapi";
 import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type AppDatabase, createDatabase } from "../db/index.js";
+import { createMemory, ServerBusyError } from "../memory.js";
 import { LocalStorage } from "../storage/local.js";
+import { problemOf } from "./problems.js";
 import { createTestApp } from "./testApp.js";
 
 vi.mock("../routes/cap.js", () => ({
@@ -21,6 +23,10 @@ const TEST_DB_PATH = "./data/connection-test.db";
 const TEST_FILES_PATH = "./data/connection-test-files";
 const CHUNK_SIZE = 64 * 1024;
 const API_KEY = randomBytes(32).toString("base64url");
+/** What the bodies in transfer may take, of 4 MiB in all. */
+const TRANSFERS = 3 * 1024 * 1024;
+const MAX_WAIT_MS = 500;
+const memory = createMemory({ total: 4 * 1024 * 1024, maxWaitMs: MAX_WAIT_MS });
 
 let sqlite: ReturnType<typeof createDatabase>["sqlite"];
 let db: AppDatabase;
@@ -44,6 +50,7 @@ beforeAll(async () => {
 		serverKey: randomBytes(32),
 		storage: new LocalStorage(TEST_FILES_PATH),
 		env: { CHUNK_SIZE: String(CHUNK_SIZE), API_KEY },
+		memory,
 	});
 	stopApp = stop;
 	const port = await new Promise<number>((resolve) => {
@@ -95,6 +102,70 @@ describe("a connection after an error answered before the body was read", () => 
 
 		const next = await fetch(`${baseUrl}/api/health/live`);
 		expect(next.status).toBe(200);
+	});
+});
+
+describe("a request whose body waits for room", () => {
+	const headers = { "Content-Type": "application/json", Authorization: `Bearer ${API_KEY}` };
+
+	it("tells its client when there was none in time, and serves the next one", async () => {
+		const held = memory.transfers.tryAcquire(TRANSFERS);
+		const refused = await fetch(`${baseUrl}/api/v1/notes`, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ encryptedData: "x".repeat(512 * 1024) }),
+		});
+		held?.release();
+
+		expect(refused.status).toBe(503);
+		expect(refused.headers.get("retry-after")).toBe("5");
+		expect(await refused.json()).toEqual(
+			problemOf(503, "server_busy", "Server busy, try again shortly"),
+		);
+		expect((await fetch(`${baseUrl}/api/health/live`)).status).toBe(200);
+	});
+
+	it("gives its room back when its client leaves halfway through it", async () => {
+		const acquire = vi.spyOn(memory.transfers, "acquire");
+		const client = request(`${baseUrl}/api/v1/notes`, {
+			method: "POST",
+			headers: { ...headers, "Content-Length": 512 * 1024 },
+			agent: false,
+		});
+		client.on("error", () => {});
+		client.write("x".repeat(100 * 1024));
+		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+		await acquire.mock.results[0]?.value;
+		expect(memory.transfers.tryAcquire(TRANSFERS)).toBeUndefined();
+		client.destroy();
+
+		const all = await memory.transfers.acquire(TRANSFERS);
+		all.release();
+		acquire.mockRestore();
+	});
+
+	it("leaves the queue when its client leaves", async () => {
+		const held = memory.transfers.tryAcquire(TRANSFERS);
+		const acquire = vi.spyOn(memory.transfers, "acquire");
+		const client = request(`${baseUrl}/api/v1/notes`, {
+			method: "POST",
+			headers: { ...headers, "Content-Length": 512 * 1024 },
+			agent: false,
+		});
+		client.on("error", () => {});
+		client.write("{");
+		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+		const started = performance.now();
+		client.destroy();
+
+		await expect(acquire.mock.results[0]?.value).rejects.toThrow(ServerBusyError);
+		// Not at the end of its wait: as soon as it left.
+		expect(performance.now() - started).toBeLessThan(MAX_WAIT_MS - 100);
+		acquire.mockRestore();
+		held?.release();
+		const all = memory.transfers.tryAcquire(TRANSFERS);
+		expect(all).toBeDefined();
+		all?.release();
 	});
 });
 

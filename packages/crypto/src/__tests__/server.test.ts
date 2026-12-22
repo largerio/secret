@@ -1,6 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { generateServerKey, parseServerKey, serverDecrypt, serverEncrypt } from "../server.js";
+import {
+	generateServerKey,
+	parseServerKey,
+	serverDecrypt,
+	serverEncrypt,
+	startServerEncryption,
+} from "../server.js";
 
 describe("serverEncrypt / serverDecrypt", () => {
 	const serverKey = randomBytes(32);
@@ -72,6 +78,47 @@ describe("serverEncrypt / serverDecrypt", () => {
 		const data = new Uint8Array([1, 2, 3]);
 		const { encrypted, iv } = serverEncrypt(data, serverKey);
 		expect(() => serverDecrypt(encrypted, iv, serverKey, Buffer.from("note-a"))).toThrow();
+	});
+});
+
+describe("startServerEncryption", () => {
+	const serverKey = randomBytes(32);
+	const aad = Buffer.from("note-id-123");
+
+	it("gives the same as encrypting the data whole, however it is cut", () => {
+		const data = randomBytes(200_000);
+		for (const size of [1, 65_536, 70_000, 200_000]) {
+			const encryption = startServerEncryption(serverKey, { capacity: data.length, aad });
+			// A byte at a time is slow: only the first few go in that way.
+			const alone = size === 1 ? 10 : 0;
+			for (let at = 0; at < alone; at++) {
+				encryption.add(data.subarray(at, at + 1));
+			}
+			for (let at = alone; at < data.length; at += Math.max(size, 1000)) {
+				encryption.add(data.subarray(at, at + Math.max(size, 1000)));
+			}
+			const encrypted = encryption.finish();
+
+			expect(encrypted).toHaveLength(data.length + 16);
+			expect(serverDecrypt(encrypted, encryption.iv, serverKey, aad).equals(data)).toBe(true);
+		}
+	});
+
+	it("puts the IV in front when asked to", () => {
+		const encryption = startServerEncryption(serverKey, { capacity: 100, ivInFront: true });
+		encryption.add(Buffer.from("less than its capacity"));
+		const result = encryption.finish();
+
+		expect(result.subarray(0, 12)).toEqual(encryption.iv);
+		expect(serverDecrypt(result.subarray(12), encryption.iv, serverKey).toString()).toBe(
+			"less than its capacity",
+		);
+	});
+
+	it("throws on more data than its capacity, rather than cut it short", () => {
+		const encryption = startServerEncryption(serverKey, { capacity: 4 });
+
+		expect(() => encryption.add(randomBytes(100))).toThrow(RangeError);
 	});
 });
 

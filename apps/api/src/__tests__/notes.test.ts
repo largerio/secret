@@ -1835,7 +1835,10 @@ describe("Chunked upload flow", () => {
 		expect((await res.json()).error).toBe("Upload already completed");
 	});
 
-	it("rejects empty chunk body", async () => {
+	it.each([
+		["of no declared length", {}, { body: new Uint8Array(0) as BodyInit }],
+		["declared empty", { "Content-Length": "0" }, {}],
+	])("rejects an empty chunk body %s", async (_, headers, init) => {
 		const { json: initJson } = await initUpload({ chunkCount: 1 });
 
 		const res = await app.request(`/api/v1/notes/upload/${initJson.uploadId}/chunks/0`, {
@@ -1843,8 +1846,9 @@ describe("Chunked upload flow", () => {
 			headers: {
 				"Content-Type": "application/octet-stream",
 				"X-Chunk-Hash": sha256hex(new Uint8Array(0)),
+				...headers,
 			},
-			body: new Uint8Array(0) as BodyInit,
+			...init,
 		});
 		expect(res.status).toBe(400);
 		expect((await res.json()).error).toBe("Empty chunk body");

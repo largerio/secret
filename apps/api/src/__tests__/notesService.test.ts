@@ -149,8 +149,13 @@ async function refusal(action: () => unknown): Promise<NoteErrorCode> {
 
 const sha256 = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
 
-/** A chunk as a request body yields it. */
-const asBody = (data: Buffer) => async (): Promise<ArrayBuffer> => new Uint8Array(data).buffer;
+/** A chunk as a request body yields it, `size` bytes at a time. */
+const asBody = (data: Buffer, size = 64 * 1024) =>
+	async function* (): AsyncGenerator<Uint8Array> {
+		for (let at = 0; at < data.length; at += size) {
+			yield data.subarray(at, at + size);
+		}
+	};
 
 /** A stream's chunks, read to its end. */
 async function chunksOf(chunks: ReadableStream<Uint8Array>): Promise<Buffer[]> {
@@ -288,6 +293,44 @@ describe("the notes service", () => {
 			),
 		).toBe("upload_not_found");
 		expect(readBody).not.toHaveBeenCalled();
+	});
+
+	it("seals a chunk as it arrives, whatever pieces it comes in", async () => {
+		const chunk = randomBytes(4096);
+		const settings = { ...CHUNKED_SETTINGS, maxReads: 2, fileCount: 1, chunkCount: 1 };
+		const { uploadId } = notes.openUpload(settings);
+		await notes.receiveChunk({
+			uploadId,
+			index: 0,
+			hash: sha256(chunk),
+			length: chunk.length,
+			readBody: asBody(chunk, 1000),
+		});
+
+		const { id } = notes.completeUpload(uploadId);
+		expect(await chunksOf((await notes.stream(id)).chunks)).toEqual([chunk]);
+	});
+
+	it("stops reading a chunk once it is longer than allowed, or than announced", async () => {
+		const session = notes.openUpload({ ...CHUNKED_SETTINGS, fileCount: 1, chunkCount: 1 });
+		const endless = vi.fn(() => randomBytes(1024));
+		const receive = (length?: number) =>
+			notes.receiveChunk({
+				uploadId: session.uploadId,
+				index: 0,
+				hash: "",
+				length,
+				readBody: function* () {
+					while (true) yield endless();
+				},
+			});
+
+		// The instance takes 4 KiB and a tag.
+		expect(await refusal(() => receive())).toBe("chunk_too_large");
+		expect(endless).toHaveBeenCalledTimes(5);
+		expect(await refusal(() => receive(2048))).toBe("chunk_too_large");
+		expect(endless).toHaveBeenCalledTimes(5 + 3);
+		expect(await Array.fromAsync(storage.list())).toEqual([]);
 	});
 
 	it("refuses a second write of a chunk being written, before reading it", async () => {
@@ -505,9 +548,9 @@ describe("format 1 message lengths", () => {
 	// it would not.
 	it("reads the messages' lengths from their sealed sizes", async () => {
 		const layer = createServerLayer(randomBytes(32));
-		expect(layer.sealChunk("aBcDeFgHiJkL", MESSAGE)).toHaveLength(
-			MESSAGE.length + SEALED_CHUNK_OVERHEAD,
-		);
+		const sealing = layer.sealChunk("aBcDeFgHiJkL", MESSAGE.length);
+		sealing.add(MESSAGE);
+		expect(sealing.finish()).toHaveLength(MESSAGE.length + SEALED_CHUNK_OVERHEAD);
 		const settings = format1Settings(1);
 		const session = notes.openUpload({ ...settings, chunkCount: 1 });
 		const short = message(BODY_FLOOR - SEALED_CHUNK_OVERHEAD);
