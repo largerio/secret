@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
 	generateServerKey,
@@ -145,6 +145,20 @@ describe("startServerEncryption", () => {
 		const encryption = startServerEncryption(serverKey, { capacity: 4 });
 
 		expect(() => encryption.add(randomBytes(100))).toThrow(RangeError);
+	});
+});
+
+// Each step's memory is given back at once (`free`): shared with another buffer,
+// as Node shares its pool between small ones, that one would be emptied too.
+describe("the steps of a cipher", () => {
+	it.each([
+		["encryption", createCipheriv],
+		["decryption", createDecipheriv],
+	])("each come from Node in memory of their own: %s", (_name, start) => {
+		const cipher = start("aes-256-gcm", randomBytes(32), randomBytes(12));
+		for (const length of [1, 100, 4096, 64 * 1024]) {
+			expect(cipher.update(Buffer.alloc(length)).buffer.byteLength).toBe(length);
+		}
 	});
 });
 
