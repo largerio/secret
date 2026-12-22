@@ -106,6 +106,7 @@
 	"send_uploading": "暗号化データを送信しています… {percent}%",
 	"send_done": "リンクの準備完了",
 	"send_keep_open": "アップロードが終わるまで、このタブを開いたままにしてください。",
+	"send_retrying": "アップロードが中断されました。再試行しています…",
 	"key_stays_here": "キーがこのデバイスの外に出ることはありません。",
 	"chunk_progress": "パート{current}/{total}",
 	"progress_steps": "ステップ",

@@ -106,6 +106,7 @@
 	"send_uploading": "Envoi des données chiffrées… {percent} %",
 	"send_done": "Lien prêt",
 	"send_keep_open": "Gardez cet onglet ouvert jusqu'à la fin de l'envoi.",
+	"send_retrying": "Envoi interrompu. Nouvel essai en cours…",
 	"key_stays_here": "La clé ne quitte pas cet appareil.",
 	"chunk_progress": "Morceau {current} sur {total}",
 	"progress_steps": "Étapes",

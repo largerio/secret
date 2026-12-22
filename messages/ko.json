@@ -106,6 +106,7 @@
 	"send_uploading": "암호화된 데이터를 보내는 중… {percent}%",
 	"send_done": "링크 준비 완료",
 	"send_keep_open": "업로드가 끝날 때까지 이 탭을 열어 두세요.",
+	"send_retrying": "업로드가 중단되었습니다. 다시 시도하는 중…",
 	"key_stays_here": "키는 이 기기를 벗어나지 않습니다.",
 	"chunk_progress": "{total}개 중 {current}번째",
 	"progress_steps": "단계",

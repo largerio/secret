@@ -38,10 +38,14 @@ export type Request =
 			readonly capToken?: string;
 	  };
 
-/** What the worker answers: once ready, then each call's progress and its result or error. */
+/**
+ * What the worker answers: once ready, then each call's progress, the retries
+ * it waits to make, and its result or error.
+ */
 export type Answer =
 	| { readonly kind: "ready" }
 	| { readonly kind: "progress"; readonly call: number; readonly info: ProgressInfo }
+	| { readonly kind: "retry"; readonly call: number }
 	| { readonly kind: "result"; readonly call: number; readonly value: unknown }
 	| { readonly kind: "error"; readonly call: number; readonly error: SentError };
 

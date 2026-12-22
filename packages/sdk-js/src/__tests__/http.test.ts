@@ -1636,20 +1636,46 @@ describe("a call's signal", () => {
 
 	test("cuts short the wait before a retry", async () => {
 		const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(errorResponse(503, {})));
+		const backoff = vi.fn(() => 60_000);
 		const controller = new AbortController();
 		const call = checkNote(
-			config(fetchMock, {
-				signal: controller.signal,
-				maxRetries: 3,
-				retryBackoffMs: () => 60_000,
-			}),
+			config(fetchMock, { signal: controller.signal, maxRetries: 3, retryBackoffMs: backoff }),
 			"id",
 		);
-		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(backoff).toHaveBeenCalledOnce());
 
 		controller.abort();
 
 		await expect(call).rejects.toBe(controller.signal.reason);
+		expect(fetchMock).toHaveBeenCalledOnce();
+	});
+
+	test("is heard while a chunk's refusal is read, before any wait", async () => {
+		const reason = new Error("left the page");
+		const controller = new AbortController();
+		const fetchMock = vi.fn<typeof fetch>(() => {
+			const res = errorResponse(409, { code: "chunk_in_flight" });
+			const read = res.clone();
+			vi.spyOn(res, "clone").mockImplementation(() => {
+				controller.abort(reason);
+				return read;
+			});
+			return Promise.resolve(res);
+		});
+
+		await expect(
+			uploadChunk(
+				config(fetchMock, {
+					signal: controller.signal,
+					maxRetries: 3,
+					retryBackoffMs: () => 60_000,
+				}),
+				"upload1",
+				0,
+				new Uint8Array([1]),
+				"hash",
+			),
+		).rejects.toBe(reason);
 		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
@@ -1767,6 +1793,72 @@ describe("request policy (timeout + retry)", () => {
 		const config = policyConfig(fetchMock, { maxRetries: 2, retryBackoffMs: () => 0 });
 
 		await uploadChunk(config, "upload1", 0, new Uint8Array([1, 2, 3]), "hash");
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	// What an instance answers while it still waits for the rest of an upload of
+	// the chunk, whose connection died without its knowing.
+	const chunkInFlight = () =>
+		errorResponse(409, { error: "Chunk is still being uploaded", code: "chunk_in_flight" });
+
+	test("sends a chunk again until the instance has given up on an earlier upload of it", async () => {
+		const fetchMock = vi
+			.fn<typeof fetch>()
+			.mockRejectedValueOnce(new TypeError("network down"))
+			.mockResolvedValueOnce(chunkInFlight())
+			.mockResolvedValueOnce(chunkInFlight())
+			.mockResolvedValueOnce(okResponse({ received: true }));
+		const backoff = vi.fn(() => 0);
+		const config = policyConfig(fetchMock, { maxRetries: 3, retryBackoffMs: backoff });
+
+		await uploadChunk(config, "upload1", 0, new Uint8Array([1, 2, 3]), "hash");
+
+		expect(fetchMock).toHaveBeenCalledTimes(4);
+		expect(backoff.mock.calls).toEqual([[1], [2], [3]]);
+	});
+
+	test("throws the chunk's refusal once the retries are spent, or without any", async () => {
+		const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(chunkInFlight()));
+
+		for (const [maxRetries, attempts] of [
+			[2, 3],
+			[0, 1],
+		] as const) {
+			fetchMock.mockClear();
+			const config = policyConfig(fetchMock, { maxRetries, retryBackoffMs: () => 0 });
+			const err = await catchApiError(uploadChunk(config, "u", 0, new Uint8Array([1]), "hash"));
+			expect(err).toMatchObject({
+				status: 409,
+				code: "chunk_in_flight",
+				message: "Chunk is still being uploaded",
+			});
+			expect(fetchMock).toHaveBeenCalledTimes(attempts);
+		}
+	});
+
+	test.each([
+		["another conflict", 409, { error: "done", code: "upload_already_completed" }],
+		["a conflict without a code", 409, { error: "conflict" }],
+		["a refusal under the same code with another status", 400, { code: "chunk_in_flight" }],
+		["a chunk that does not match its hash", 400, { code: "chunk_hash_mismatch" }],
+		["a rate limit", 429, { code: "rate_limited" }],
+	])("does not retry a chunk on %s", async (_name, status, body) => {
+		const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(errorResponse(status, body)));
+		const config = policyConfig(fetchMock, { maxRetries: 5, retryBackoffMs: () => 0 });
+
+		const err = await catchApiError(uploadChunk(config, "u", 0, new Uint8Array([1]), "hash"));
+
+		expect(err.status).toBe(status);
+		expect(fetchMock).toHaveBeenCalledOnce();
+	});
+
+	test("does not retry another request on chunk_in_flight", async () => {
+		const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(chunkInFlight()));
+		const config = policyConfig(fetchMock, { maxRetries: 5, retryBackoffMs: () => 0 });
+
+		expect((await catchApiError(completeChunkedUpload(config, "u"))).code).toBe("chunk_in_flight");
+		expect(fetchMock).toHaveBeenCalledOnce();
+		expect((await catchApiError(getJson(config, "/notes/x"))).code).toBe("chunk_in_flight");
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 

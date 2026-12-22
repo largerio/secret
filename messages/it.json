@@ -106,6 +106,7 @@
 	"send_uploading": "Invio dei dati cifrati… {percent}%",
 	"send_done": "Link pronto",
 	"send_keep_open": "Tieni aperta questa scheda fino al termine dell'invio.",
+	"send_retrying": "Invio interrotto. Nuovo tentativo in corso…",
 	"key_stays_here": "La chiave non lascia mai questo dispositivo.",
 	"chunk_progress": "Parte {current} di {total}",
 	"progress_steps": "Passaggi",

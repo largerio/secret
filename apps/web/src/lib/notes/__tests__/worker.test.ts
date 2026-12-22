@@ -1,4 +1,4 @@
-import { SecretApiError } from "@largerio/secret-sdk";
+import { SecretApiError, type SecretClientConfig } from "@largerio/secret-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Answer, Request } from "../protocol.js";
 
@@ -10,7 +10,7 @@ const sdk = {
 };
 /** `SecretClient.create`, which loads the crypto; and each client made with `new`. */
 const create = vi.fn();
-const constructed = vi.fn();
+const constructed = vi.fn<(config?: SecretClientConfig) => void>();
 const staging = { openFile: vi.fn(), files: vi.fn() };
 const openStaging = vi.fn();
 
@@ -18,8 +18,8 @@ vi.mock("@largerio/secret-sdk", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@largerio/secret-sdk")>()),
 	SecretClient: class {
 		static create = () => create();
-		constructor() {
-			constructed();
+		constructor(config?: SecretClientConfig) {
+			constructed(config);
 			// biome-ignore lint/correctness/noConstructorReturn: the fake client is this object.
 			return sdk;
 		}
@@ -115,6 +115,25 @@ describe("the worker", () => {
 		]);
 	});
 
+	it("waits, longer each time, to send a chunk again, and says so", async () => {
+		const waits: Array<number | undefined> = [];
+		sdk.createNote.mockImplementation(async () => {
+			const config = constructed.mock.lastCall?.[0];
+			for (let attempt = 1; attempt <= (config?.maxRetries ?? 0); attempt++) {
+				waits.push(config?.retryBackoffMs?.(attempt));
+			}
+			return { id: "n1" };
+		});
+
+		const answers = await answersTo({ kind: "create", call: 11, options: { text: "hi" } });
+
+		expect(waits).toEqual([1_000, 4_000, 10_000, 20_000, 30_000]);
+		expect(answers).toEqual([
+			...waits.map(() => ({ kind: "retry", call: 11 })),
+			{ kind: "result", call: 11, value: { id: "n1" } },
+		]);
+	});
+
 	it("reads a note into its staging, handing its files back as what was staged", async () => {
 		const blob = new Blob(["bytes"], { type: "image/png" });
 		staging.files.mockResolvedValue([blob]);
@@ -186,19 +205,24 @@ describe("the worker", () => {
 		]);
 	});
 
-	it("serves every request with one client", async () => {
+	it("retries nothing but a create, which has a client of its own", async () => {
 		sdk.checkNote.mockResolvedValue({ exists: false });
 		sdk.deleteNote.mockResolvedValue(undefined);
 		sdk.createNote.mockResolvedValue({ id: "n1" });
+		staging.files.mockResolvedValue([]);
+		sdk.readNoteInto.mockResolvedValue({ files: [] });
 
 		const answers = await answersTo(
 			{ kind: "check", call: 7, id: "n1" },
 			{ kind: "prepare", call: 8 },
-			{ kind: "create", call: 9, options: { text: "hi" } },
+			{ kind: "read", call: 9, id: "n1", keyFragment: "1.k", readId: "r1" },
 			{ kind: "delete", call: 10, id: "n1", deleteToken: "t" },
 		);
 
 		expect(answers.map((answer) => answer.kind)).toEqual(["result", "result", "result", "result"]);
-		expect(constructed).toHaveBeenCalledOnce();
+		expect(constructed.mock.calls).toEqual([[undefined]]);
+
+		await answersTo({ kind: "create", call: 11, options: { text: "hi" } });
+		expect(constructed).toHaveBeenCalledTimes(2);
 	});
 });

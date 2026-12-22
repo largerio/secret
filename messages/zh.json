@@ -106,6 +106,7 @@
 	"send_uploading": "正在发送加密数据… {percent}%",
 	"send_done": "链接已就绪",
 	"send_keep_open": "上传完成前，请保持此标签页打开。",
+	"send_retrying": "上传中断，正在重试…",
 	"key_stays_here": "密钥永远不会离开此设备。",
 	"chunk_progress": "第{current}部分，共{total}部分",
 	"progress_steps": "步骤",

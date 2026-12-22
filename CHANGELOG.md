@@ -11,6 +11,7 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 ### Fixed
 
 - A note read for the last time exists only on the page that shows it, and a reload, a closed tab, Back or "Create my own note" lost it without a word. Leaving the page now asks first, until the note's text is copied and all its files are downloaded. A note its link still opens is left without a question, as before. Browsers on iOS ask before a link or Back only: they let no page ask before it is reloaded or closed.
+- An upload no longer fails at the first cut. A file larger than a chunk (4 MiB, unless the instance sets `CHUNK_SIZE`) is sent chunk by chunk: a chunk that did not get through is now sent again, up to five times over a minute, and the page says so meanwhile. After a change of network, the instance refuses the chunk (`409`, `chunk_in_flight`) for as long as it waits for the rest of the lost one: 60 seconds behind Traefik by default, which the page outlasts, but five minutes without a proxy, which it does not. A note sent in a single request is still sent only once.
 
 ## [1.8.4] - 2026-12-21
 

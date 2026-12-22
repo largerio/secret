@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DONE, readProgress, sendProgress } from "../progress.js";
+import { DONE, interrupted, readProgress, sendProgress } from "../progress.js";
 
 describe("sendProgress", () => {
 	it("shows encryption as an unmeasured first step", () => {
@@ -50,6 +50,27 @@ describe("sendProgress", () => {
 			percent: 100,
 			chunk: null,
 		});
+	});
+});
+
+describe("interrupted", () => {
+	it("keeps the upload where it stood, until its next progress", () => {
+		const info = {
+			phase: "uploading",
+			phaseProgress: 0.25,
+			overallProgress: 0.4,
+			currentChunk: 2,
+			totalChunks: 8,
+		} as const;
+		const view = interrupted(sendProgress(info));
+
+		expect(view).toEqual({
+			step: 1,
+			percent: 25,
+			chunk: { current: 2, total: 8 },
+			interrupted: true,
+		});
+		expect(sendProgress({ ...info, currentChunk: 3 }).interrupted).toBeUndefined();
 	});
 });
 

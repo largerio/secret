@@ -93,6 +93,11 @@ const defaultBackoffMs = (attempt: number): number => 2 ** attempt * 250;
 /** Waits `ms` before a retry, or rejects with the signal's reason once it aborts. */
 const delay = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
 	new Promise((resolve, reject) => {
+		// Aborted since the answer came, while it was looked at.
+		if (signal?.aborted) {
+			reject(signal.reason);
+			return;
+		}
 		const onAbort = () => {
 			clearTimeout(timer);
 			reject(signal?.reason);
@@ -104,19 +109,32 @@ const delay = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
 		signal?.addEventListener("abort", onAbort, { once: true });
 	});
 
+/** Whether an answer is a failure that may not last. */
+const isTransient = async (res: Response): Promise<boolean> => res.status >= 500;
+
+/**
+ * Whether a chunk's answer is one: `chunk_in_flight` too, which an instance
+ * gives while it still waits for the rest of an upload of the chunk that a
+ * lost connection cut short. It takes the chunk again once that one ends.
+ */
+const isTransientForChunk = async (res: Response): Promise<boolean> =>
+	(await isTransient(res)) ||
+	(res.status === 409 && (await apiError(res.clone())).code === "chunk_in_flight");
+
 /**
  * Wrap `config.fetch` with a per-request timeout and, for idempotent requests
- * only, retry on transient failures (network errors, request timeouts, and 5xx
- * responses). Non-idempotent requests (note creation/deletion) are sent exactly
- * once so a slow-but-successful write is never duplicated. On the final attempt
- * the Response is returned as-is so callers' existing body-based error handling
- * still applies.
+ * only, retry on transient failures: network errors, request timeouts, and the
+ * answers `retried` picks, 5xx unless told otherwise. Non-idempotent requests
+ * (note creation/deletion) are sent exactly once so a slow-but-successful write
+ * is never duplicated. On the final attempt the Response is returned as-is so
+ * callers' existing body-based error handling still applies.
  */
 async function requestWithPolicy(
 	config: HttpClientConfig,
 	url: string,
 	init: RequestInit,
 	idempotent: boolean,
+	retried: (res: Response) => Promise<boolean> = isTransient,
 ): Promise<Response> {
 	// `maxRetries` is a retry count, not a total attempt count: N retries = N+1
 	// attempts. Default 0 (no retry). Non-idempotent requests run exactly once.
@@ -145,7 +163,7 @@ async function requestWithPolicy(
 				...init,
 				...(requestSignal ? { signal: requestSignal } : {}),
 			});
-			if (res.status >= 500 && attempt < maxAttempts) {
+			if (attempt < maxAttempts && (await retried(res))) {
 				await delay(backoff(attempt), signal);
 				continue;
 			}
@@ -580,6 +598,7 @@ export async function uploadChunk(
 			body: data as BodyInit,
 		},
 		true,
+		isTransientForChunk,
 	);
 	if (!res.ok) {
 		throw await apiError(res);

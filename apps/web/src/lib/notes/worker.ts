@@ -3,11 +3,32 @@ import type { Answer, ReadResult, Request } from "#lib/notes/protocol.js";
 import { sentError } from "#lib/notes/protocol.js";
 import { openStaging } from "#lib/notes/staging.js";
 
-// One client for every request. A check or a delete runs at once, without the
-// crypto: the SDK loads it (libsodium, a chunk of its own) for the first
-// create or read, or when a page asks for it ahead, once for the worker, and
-// again after a load that failed.
+// The client of every request but a create. A check or a delete runs at once,
+// without the crypto: the SDK loads it (libsodium, a chunk of its own) for the
+// first create or read, or when a page asks for it ahead, once for the worker,
+// and again after a load that failed. It retries nothing: offline, a check
+// says so at once, and a read sent twice could spend two.
 const sdk = new SecretClient();
+
+/**
+ * How long a create waits before each time it sends a chunk again, in ms: over
+ * a minute in all. A connection that died without a word (a change of Wi-Fi)
+ * leaves the instance waiting for the rest of the chunk, which it won't take
+ * again meanwhile, until the proxy in front of it gives up: a minute, by
+ * Traefik's default.
+ */
+const RETRY_WAITS = [1_000, 4_000, 10_000, 20_000, 30_000];
+
+/** A client for one create, which says when it waits to send a chunk again. */
+function uploader(onRetry: () => void): SecretClient {
+	return new SecretClient({
+		maxRetries: RETRY_WAITS.length,
+		retryBackoffMs: (attempt) => {
+			onRetry();
+			return RETRY_WAITS[attempt - 1] as number;
+		},
+	});
+}
 
 /**
  * Answers a page's request, in the worker that encrypts and decrypts notes,
@@ -16,15 +37,20 @@ const sdk = new SecretClient();
 export async function handle(request: Request, post: (answer: Answer) => void): Promise<void> {
 	const { call } = request;
 	const onProgress = (info: ProgressInfo) => post({ kind: "progress", call, info });
+	const onRetry = () => post({ kind: "retry", call });
 	try {
-		const value = await run(request, onProgress);
+		const value = await run(request, onProgress, onRetry);
 		post({ kind: "result", call, value });
 	} catch (err) {
 		post({ kind: "error", call, error: sentError(err) });
 	}
 }
 
-async function run(request: Request, onProgress: (info: ProgressInfo) => void): Promise<unknown> {
+async function run(
+	request: Request,
+	onProgress: (info: ProgressInfo) => void,
+	onRetry: () => void,
+): Promise<unknown> {
 	switch (request.kind) {
 		case "prepare":
 			// `create` loads the crypto before it returns a client, of no use here.
@@ -35,7 +61,7 @@ async function run(request: Request, onProgress: (info: ProgressInfo) => void): 
 		case "delete":
 			return sdk.deleteNote(request.id, request.deleteToken, request.capToken);
 		case "create":
-			return sdk.createNote({ ...request.options, onProgress });
+			return uploader(onRetry).createNote({ ...request.options, onProgress });
 		case "read":
 			return read(request, onProgress);
 	}

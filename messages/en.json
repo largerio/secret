@@ -106,6 +106,7 @@
 	"send_uploading": "Sending the encrypted data… {percent}%",
 	"send_done": "Link ready",
 	"send_keep_open": "Keep this tab open until the upload finishes.",
+	"send_retrying": "Upload interrupted. Trying again…",
 	"key_stays_here": "The key never leaves this device.",
 	"chunk_progress": "Part {current} of {total}",
 	"progress_steps": "Steps",

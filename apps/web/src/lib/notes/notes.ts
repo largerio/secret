@@ -14,10 +14,16 @@ type Send = (request: Request) => void;
 type WithoutCall<T> = T extends unknown ? Omit<T, "call"> : never;
 type Asked = WithoutCall<Request>;
 
-interface Pending {
+/** What a call hears of while it runs. */
+interface Listeners {
+	readonly onProgress?: ((info: ProgressInfo) => void) | undefined;
+	/** The upload was interrupted, and waits to go on: until its next progress. */
+	readonly onRetry?: (() => void) | undefined;
+}
+
+interface Pending extends Listeners {
 	readonly resolve: (value: unknown) => void;
 	readonly reject: (error: Error) => void;
-	readonly onProgress: ((info: ProgressInfo) => void) | undefined;
 }
 
 const pending = new Map<number, Pending>();
@@ -35,6 +41,10 @@ function deliver(answer: Answer): void {
 	}
 	if (answer.kind === "progress") {
 		call.onProgress?.(answer.info);
+		return;
+	}
+	if (answer.kind === "retry") {
+		call.onRetry?.();
 		return;
 	}
 	pending.delete(answer.call);
@@ -89,11 +99,11 @@ function connect(): Promise<Send> {
 	return connection;
 }
 
-async function ask<T>(request: Asked, onProgress?: (info: ProgressInfo) => void): Promise<T> {
+async function ask<T>(request: Asked, listeners: Listeners = {}): Promise<T> {
 	const send = await connect();
 	const call = ++calls;
 	return new Promise<T>((resolve, reject) => {
-		pending.set(call, { resolve: resolve as (value: unknown) => void, reject, onProgress });
+		pending.set(call, { ...listeners, resolve: resolve as (value: unknown) => void, reject });
 		send({ ...request, call } as Request);
 	});
 }
@@ -112,9 +122,9 @@ export function prepareCrypto(): Promise<void> {
 /** Encrypts and sends a note, its files read from disk as they are encrypted. */
 export function createNote(
 	options: CreateOptions,
-	onProgress?: (info: ProgressInfo) => void,
+	listeners?: Listeners,
 ): Promise<CreateNoteResult> {
-	return ask({ kind: "create", options }, onProgress);
+	return ask({ kind: "create", options }, listeners);
 }
 
 /** Where a note stands, read or not: spends nothing. */
@@ -165,7 +175,7 @@ export async function readNote(
 				...(options.password ? { password: options.password } : {}),
 				...(options.chunked !== undefined ? { chunked: options.chunked } : {}),
 			},
-			options.onProgress,
+			{ onProgress: options.onProgress },
 		);
 		return { ...note, close };
 	} catch (err) {
