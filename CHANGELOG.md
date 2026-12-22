@@ -10,16 +10,16 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ### Security
 
-- The API's reference (`/api/v1/docs`) is a page the instance writes itself, with no script, under the same policy as the rest of the API. It loaded its viewer from cdn.jsdelivr.net, in whatever version was the latest, and that code ran on the origin notes are read on. The page no longer has a console to send requests from: an API client can load `/api/v1/openapi.json` instead.
-- A Markdown note can no longer dress up as the app. HTML in a note could take the app's own buttons and panels, or open a dialog of its own. A note now takes the tags that say what Markdown has no syntax for (`<kbd>`, `<sub>`, `<details>`…), without their styles, and shows any other as it was typed. An image shows as a link to it: the page's policy never let one load from elsewhere. One written in the note itself (`data:`) shows as its description: attach it as a file instead.
+- The API's reference (`/api/v1/docs`) is a page the instance writes itself, with no script, under the same policy as the rest of the API. It loaded its viewer from cdn.jsdelivr.net, in whatever version was the latest, and that code ran on the origin notes are read on. The page no longer has a console to send requests from: an API client can load `/api/v1/openapi.json` instead. (#325)
+- A Markdown note can no longer dress up as the app. HTML in a note could take the app's own buttons and panels, or open a dialog of its own. A note now takes the tags that say what Markdown has no syntax for (`<kbd>`, `<sub>`, `<details>`…), without their styles, and shows any other as it was typed. An image shows as a link to it: the page's policy never let one load from elsewhere. One written in the note itself (`data:`) shows as its description: attach it as a file instead. (#325)
 
 ### Fixed
 
-- With a storage quota, a note there is no room for is refused at its first chunk in most cases, and the page says so at once. It was refused halfway, after a minute of new attempts, and what it had sent took the room that was left for up to an hour. A chunk sent again no longer counts twice.
-- `/api/v1/openapi.json` says where the API lives (`/api/v1`). Tools that load it called `/notes`, which doesn't exist.
-- A Markdown note no longer loses words. Those between angle brackets (`<password>`, `<?php`) were left out, and a tag such as `<title>` hid the rest of the note: they show as they were typed. An address the page can't open (`postgres://…`) shows beside the words of its link, which hid it.
-- In a Markdown note, a long address stays in the note's card, a wide table scrolls in it, a task list tells the tasks done from the others, and keys (`<kbd>`) can be read in the dark theme.
-- In a Markdown note, a link to a part of the note (`[Top](#top)`) shows as its words: it led nowhere, and took the key out of the page's address, so that the note could not be reloaded.
+- With a storage quota, a note there is no room for is refused at its first chunk in most cases, and the page says so at once. It was refused halfway, after a minute of new attempts, and what it had sent took the room that was left for up to an hour. A chunk sent again no longer counts twice. (#325)
+- `/api/v1/openapi.json` says where the API lives (`/api/v1`). Tools that load it called `/notes`, which doesn't exist. (#325)
+- A Markdown note no longer loses words. Those between angle brackets (`<password>`, `<?php`) were left out, and a tag such as `<title>` hid the rest of the note: they show as they were typed. An address the page can't open (`postgres://…`) shows beside the words of its link, which hid it. (#325)
+- In a Markdown note, a long address stays in the note's card, a wide table scrolls in it, a task list tells the tasks done from the others, and keys (`<kbd>`) can be read in the dark theme. (#325)
+- In a Markdown note, a link to a part of the note (`[Top](#top)`) shows as its words: it led nowhere, and took the key out of the page's address, so that the note could not be reloaded. (#325)
 
 ## [1.9.0] - 2026-12-22
 
