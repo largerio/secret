@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DONE, interrupted, readProgress, sendProgress } from "../progress.js";
+import { DONE, paused, readProgress, sendProgress } from "../progress.js";
 
 describe("sendProgress", () => {
 	it("shows encryption as an unmeasured first step", () => {
@@ -53,8 +53,8 @@ describe("sendProgress", () => {
 	});
 });
 
-describe("interrupted", () => {
-	it("keeps the upload where it stood, until its next progress", () => {
+describe("paused", () => {
+	it("keeps the panel where it stood, and says why, until its next progress", () => {
 		const info = {
 			phase: "uploading",
 			phaseProgress: 0.25,
@@ -62,15 +62,44 @@ describe("interrupted", () => {
 			currentChunk: 2,
 			totalChunks: 8,
 		} as const;
-		const view = interrupted(sendProgress(info));
+		const view = paused(sendProgress(info), "interrupted");
 
 		expect(view).toEqual({
 			step: 1,
 			percent: 25,
 			chunk: { current: 2, total: 8 },
-			interrupted: true,
+			paused: "interrupted",
 		});
-		expect(sendProgress({ ...info, currentChunk: 3 }).interrupted).toBeUndefined();
+		expect(paused(view, "busy").paused).toBe("busy");
+		expect(sendProgress({ ...info, currentChunk: 3 }, view).paused).toBeUndefined();
+	});
+
+	it("lasts, for a note sent whole to a busy instance, until the instance has it", () => {
+		const at = (phaseProgress: number) =>
+			({ phase: "uploading", phaseProgress, overallProgress: phaseProgress }) as const;
+		const waiting = paused(sendProgress(at(0.35)), "busy");
+
+		// Sent again, from the start: the bar does not go back.
+		expect(sendProgress(at(0.02), waiting)).toEqual(waiting);
+		expect(sendProgress(at(0.8), waiting)).toEqual({ ...waiting, percent: 80 });
+		expect(
+			sendProgress({ phase: "processing", phaseProgress: 1, overallProgress: 1 }, waiting),
+		).toEqual({ step: 1, percent: 100, chunk: null });
+	});
+
+	it("is over with the first chunk a busy instance takes, or the first progress after a cut", () => {
+		const info = { phase: "uploading", phaseProgress: 0.35, overallProgress: 0.5 } as const;
+		const chunked = { ...info, currentChunk: 35, totalChunks: 100 };
+
+		expect(
+			sendProgress(
+				{ ...chunked, currentChunk: 36, phaseProgress: 0.36 },
+				paused(sendProgress(chunked), "busy"),
+			),
+		).toEqual({ step: 1, percent: 36, chunk: { current: 36, total: 100 } });
+		expect(
+			sendProgress({ ...info, phaseProgress: 0.02 }, paused(sendProgress(info), "interrupted")),
+		).toEqual({ step: 1, percent: 2, chunk: null });
 	});
 });
 

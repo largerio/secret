@@ -16,6 +16,7 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ### Added
 
+- On a busy instance, the web app waits its turn to send or open a note, for ten minutes or so, and says so. If its turn never comes, nothing was read or lost.
 - Pasting an image or files into a new note attaches them, as dropping them does: a screenshot, an image copied from a page, files copied in a file manager. Pasting them did nothing before. Text pastes as it did, even when it comes with an image of itself, as a spreadsheet's cells do. (#316)
 
 ### Changed

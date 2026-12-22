@@ -94,7 +94,7 @@ describe("the notes' worker, from the page", () => {
 		const info = { phase: "uploading", phaseProgress: 0.5, overallProgress: 0.6 } as const;
 		respond = (request, worker) => {
 			requests.push(request);
-			worker.answer({ kind: "retry", call: request.call });
+			worker.answer({ kind: "retry", call: request.call, reason: "busy" });
 			worker.answer({ kind: "progress", call: request.call, info });
 			worker.answer({ kind: "result", call: request.call, value: { id: "n1" } });
 		};
@@ -104,11 +104,11 @@ describe("the notes' worker, from the page", () => {
 		await expect(
 			createNote(
 				{ text: "hi" },
-				{ onProgress: (progress) => heard.push(progress), onRetry: () => heard.push("retry") },
+				{ onProgress: (progress) => heard.push(progress), onRetry: (reason) => heard.push(reason) },
 			),
 		).resolves.toEqual({ id: "n1" });
 		expect(requests).toEqual([{ kind: "create", call: 1, options: { text: "hi" } }]);
-		expect(heard).toEqual(["retry", info]);
+		expect(heard).toEqual(["busy", info]);
 		await expect(createNote({ text: "unheard" })).resolves.toEqual({ id: "n1" });
 	});
 

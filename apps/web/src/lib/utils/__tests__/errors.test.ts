@@ -26,6 +26,7 @@ describe("requestErrorMessage", () => {
 		[api(500), "error_server"],
 		[api(503), "error_server"],
 		[new SecretApiError("from the server", 409, { code: "chunk_in_flight" }), "error_network"],
+		[new SecretApiError("from the server", 503, { code: "server_busy" }), "error_server_busy"],
 		[
 			new SecretApiError("from the server", 409, { code: "upload_already_completed" }),
 			"error_generic",

@@ -18,7 +18,7 @@ import { onBackForwardCache } from "#lib/utils/backForwardCache.js";
 import { solveCap } from "#lib/utils/cap.js";
 import { resolveContentMode } from "#lib/utils/contentMode.js";
 import { requestErrorMessage } from "#lib/utils/errors.js";
-import { DONE, interrupted, type ProgressView, sendProgress } from "#lib/utils/progress.js";
+import { DONE, type ProgressView, paused, sendProgress } from "#lib/utils/progress.js";
 
 // How long "Link ready" stays on screen before the link itself replaces it.
 const DONE_PAUSE_MS = 450;
@@ -80,7 +80,8 @@ const progressLabel = $derived(
 			: t("send_done"),
 );
 const progressDetail = $derived.by(() => {
-	if (progress.interrupted) return t("send_retrying");
+	if (progress.paused === "busy") return t("waiting_turn");
+	if (progress.paused === "interrupted") return t("send_retrying");
 	if (progress.step === 1 && progress.chunk) {
 		return t("chunk_progress", { current: progress.chunk.current, total: progress.chunk.total });
 	}
@@ -138,10 +139,10 @@ async function handleSubmit(): Promise<void> {
 			},
 			{
 				onProgress: (info) => {
-					progress = sendProgress(info);
+					progress = sendProgress(info, progress);
 				},
-				onRetry: () => {
-					progress = interrupted(progress);
+				onRetry: (reason) => {
+					progress = paused(progress, reason);
 				},
 			},
 		);

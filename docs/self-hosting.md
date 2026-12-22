@@ -280,7 +280,8 @@ The app reads its container's memory limit at startup, or the machine's
 memory when there is none, and never holds more large uploads and downloads
 at once than fit in it. The others wait their turn, for 30 seconds at most,
 then get `503` with the code `server_busy`, and a note refused this way keeps
-its reads. Notes under 64 KB never wait.
+its reads. The web app then says that it waits its turn, and asks again for
+ten minutes or so. Notes under 64 KB never wait.
 
 256 MB (`mem_limit: 256m` in compose) is enough for a small team: 13 large
 files can go down at the very same time, or 17 go up. With 512 MB, 32 or 41
@@ -1286,6 +1287,8 @@ least two chunks (`CHUNK_SIZE`) plus 1 MB, 9 MB by default: see
 ### Uploads or downloads get `503` with `server_busy`
 
 More large files went up or down at once than the container has memory for.
-Raise its limit: see [Memory](#memory). When pages get it too, clients open a
-lot of connections and leave the answers unread: limit the connections of an
-address at your reverse proxy.
+Nothing is lost: the web app waits its turn and asks again by itself, and the
+SDK does with [`maxRetries`](../packages/sdk-js/README.md#configuration). If it
+happens often, raise the container's limit: see [Memory](#memory). When pages
+get it too, clients open a lot of connections and leave the answers unread:
+limit the connections of an address at your reverse proxy.

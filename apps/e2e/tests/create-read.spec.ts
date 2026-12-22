@@ -1,5 +1,14 @@
-import { expect, test } from "@playwright/test";
-import { createNote, createTextNote, holdNoteChecks, revealNote } from "./helpers";
+import { expect, type Page, test } from "@playwright/test";
+import {
+	createNote,
+	createTextNote,
+	expectNoA11yViolations,
+	gotoCreate,
+	holdNoteChecks,
+	revealNote,
+	submitNote,
+	turnAwayOnce,
+} from "./helpers";
 
 test("create a note, share it, and decrypt the plaintext in a fresh tab", async ({
 	page,
@@ -81,6 +90,37 @@ test("the page says it is checking the link, claiming nothing, until the instanc
 	const incomplete = reader.getByRole("heading", { name: /Incomplete link/i });
 	await expect(incomplete).toBeFocused({ timeout: 15_000 });
 	await expect(reader.getByRole("status")).toHaveCount(0);
+});
+
+test("on a busy instance, a note waits its turn to be sent, then to be opened", async ({
+	page,
+	context,
+}) => {
+	const secret = `worth the wait ${Date.now()}`;
+	const expectWaiting = async (waiting: Page) => {
+		const message = "The server is busy. Waiting for your turn…";
+		await expect(waiting.getByRole("paragraph").filter({ hasText: message })).toBeVisible();
+		await expect(waiting.getByRole("status").filter({ hasText: message })).toHaveCount(1);
+		await expectNoA11yViolations(waiting, "waiting its turn");
+	};
+
+	const creation = await turnAwayOnce(context, "**/api/v1/notes");
+	await gotoCreate(page);
+	await page.locator("#note-text").fill(secret);
+	const created = submitNote(page);
+	await expectWaiting(page);
+	creation.release();
+	const shareUrl = await created;
+	expect(creation.sent()).toBe(2);
+
+	// Turned away, the only read of the note is not spent.
+	const read = await turnAwayOnce(context, "**/api/v1/notes/*/reads");
+	const reader = await context.newPage();
+	await revealNote(reader, shareUrl);
+	await expectWaiting(reader);
+	read.release();
+	await expect(reader.getByTestId("note-text")).toHaveText(secret, { timeout: 15_000 });
+	expect(read.sent()).toBe(2);
 });
 
 test("the skip link keeps the key in the address, and the note opens after it", async ({
