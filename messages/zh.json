@@ -183,6 +183,8 @@
 	"rv_secret_copied": "密码已复制",
 	"rv_download": "下载",
 	"rv_new": "创建我自己的笔记",
+	"rv_leave_gone": "此笔记无法再次打开。确定不保存就离开吗？",
+	"rv_leave_unsure": "此笔记可能无法再次打开。确定不保存就离开吗？",
 	"not_found_title": "笔记未找到",
 	"not_found_description": "它可能已过期、已达到阅读次数上限，或已被作者删除。",
 	"link_incomplete_title": "链接不完整",

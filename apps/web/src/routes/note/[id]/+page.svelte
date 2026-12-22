@@ -2,6 +2,7 @@
 import { SecretApiError, SecretDecryptionError } from "@largerio/secret-sdk";
 import { pageTitle } from "@largerio/secret-shared/site";
 import { flushSync, onMount, tick } from "svelte";
+import { beforeNavigate } from "$app/navigation";
 import { page } from "$app/state";
 import Icon from "#lib/components/Icon.svelte";
 import FileRow from "#lib/components/note/FileRow.svelte";
@@ -19,6 +20,7 @@ import { checkNoteLink, type LinkNotice, NOTICES, type NoteSummary } from "#lib/
 import { type OpenedNote, prepareCrypto, readNote } from "#lib/notes/notes.js";
 import { onBackForwardCache } from "#lib/utils/backForwardCache.js";
 import { isUnreachable, requestErrorMessage } from "#lib/utils/errors.js";
+import { confirmLeaving, type Loss, lossOnceOpen, lossWhileOpening } from "#lib/utils/leaving.js";
 import { renderMarkdown } from "#lib/utils/markdown.js";
 import { type ProgressView, readProgress } from "#lib/utils/progress.js";
 import {
@@ -35,7 +37,7 @@ type NoteStatus =
 	| { state: "checking" }
 	| { state: "notice"; notice: LinkNotice }
 	| { state: "ready"; info: NoteSummary }
-	| { state: "opening"; progress: ProgressView }
+	| { state: "opening"; info: NoteSummary; progress: ProgressView }
 	| { state: "revealed"; note: OpenedNote; urls: string[]; after: ReadsAfter }
 	| { state: "error"; message: string };
 
@@ -52,6 +54,10 @@ let passwordProblem = $state<"" | "empty" | "wrong">("");
 let wrongMessage = $state("");
 let passwordField: PasswordField | undefined = $state();
 let renderedMarkdown = $state("");
+// What the reader has taken of the note: its text once copied, each of its
+// files once downloaded.
+let textCopied = $state(false);
+let filesDownloaded = $state<boolean[]>([]);
 // Left before a read ended, the page lets go of the note it gets.
 let destroyed = false;
 
@@ -74,6 +80,23 @@ const revealedSub = $derived.by(() => {
 	}
 	if (after.kind === "left") return tn("rv_sub_left", after.count);
 	return after.kind === "limited" ? t("rv_sub_limited") : "";
+});
+
+// What the reader would lose by leaving now. A note read for the last time
+// exists nowhere but on this page.
+const loss = $derived.by((): Loss => {
+	if (status.state === "opening") {
+		return lossWhileOpening(status.info.maxReads, status.info.readCount);
+	}
+	if (status.state !== "revealed") return "none";
+	const { note, after } = status;
+	const files = note.files.map((_, index) => filesDownloaded[index] === true);
+	return lossOnceOpen(after, note.text ? [textCopied, ...files] : files);
+});
+
+beforeNavigate((navigation) => {
+	if (loss === "none") return;
+	confirmLeaving(navigation, loss === "certain" ? t("rv_leave_gone") : t("rv_leave_unsure"));
 });
 
 $effect(() => {
@@ -257,14 +280,18 @@ async function handleOpen(): Promise<void> {
 	}
 
 	passwordProblem = "";
-	status = { state: "opening", progress: { step: 0, percent: 0, chunk: null } };
+	status = {
+		state: "opening",
+		info: current,
+		progress: { step: 0, percent: 0, chunk: null },
+	};
 
 	try {
 		const note = await readNote(id, keyFragment, {
 			...(password ? { password } : {}),
 			chunked: current.chunked,
 			onProgress: (info) => {
-				if (status.state === "opening") status = { state: "opening", progress: readProgress(info) };
+				if (status.state === "opening") status = { ...status, progress: readProgress(info) };
 			},
 		});
 
@@ -416,7 +443,12 @@ navigating here sets it. -->
 	/>
 
 	{#if note.text}
-		<NoteContent text={note.text} mode={note.contentMode ?? "text"} html={renderedMarkdown} />
+		<NoteContent
+			text={note.text}
+			mode={note.contentMode ?? "text"}
+			html={renderedMarkdown}
+			oncopied={() => (textCopied = true)}
+		/>
 	{/if}
 
 	{#if files.length > 0}
@@ -426,7 +458,13 @@ navigating here sets it. -->
 			</p>
 			<ul class="m-0 flex list-none flex-col gap-2 p-0">
 				{#each files as file, index (file.name + index)}
-					<FileRow name={file.name} type={file.type} size={file.size} url={status.urls[index] ?? ""} />
+					<FileRow
+						name={file.name}
+						type={file.type}
+						size={file.size}
+						url={status.urls[index] ?? ""}
+						ondownload={() => (filesDownloaded[index] = true)}
+					/>
 				{/each}
 			</ul>
 		</section>

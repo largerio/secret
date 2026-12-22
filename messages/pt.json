@@ -183,6 +183,8 @@
 	"rv_secret_copied": "Palavra-passe copiada",
 	"rv_download": "Transferir",
 	"rv_new": "Criar a minha própria nota",
+	"rv_leave_gone": "Esta nota não pode voltar a ser aberta. Sair sem a guardar?",
+	"rv_leave_unsure": "Esta nota talvez não possa voltar a ser aberta. Sair sem a guardar?",
 	"not_found_title": "Nota não encontrada",
 	"not_found_description": "Pode ter expirado, atingido a última leitura ou sido eliminada pelo autor.",
 	"link_incomplete_title": "Link incompleto",

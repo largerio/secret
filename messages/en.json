@@ -183,6 +183,8 @@
 	"rv_secret_copied": "Password copied",
 	"rv_download": "Download",
 	"rv_new": "Create my own note",
+	"rv_leave_gone": "This note can't be opened again. Leave without saving it?",
+	"rv_leave_unsure": "This note may not open again. Leave without saving it?",
 	"not_found_title": "Note not found",
 	"not_found_description": "It may have expired, reached its last read, or been deleted by its author.",
 	"link_incomplete_title": "Incomplete link",

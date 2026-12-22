@@ -183,6 +183,8 @@
 	"rv_secret_copied": "Contraseña copiada",
 	"rv_download": "Descargar",
 	"rv_new": "Crear mi propia nota",
+	"rv_leave_gone": "Esta nota ya no se puede volver a abrir. ¿Salir sin guardarla?",
+	"rv_leave_unsure": "Puede que esta nota no se pueda volver a abrir. ¿Salir sin guardarla?",
 	"not_found_title": "Nota no encontrada",
 	"not_found_description": "Puede que haya caducado, que haya llegado a su última lectura o que su autor la haya eliminado.",
 	"link_incomplete_title": "Enlace incompleto",

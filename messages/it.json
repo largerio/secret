@@ -183,6 +183,8 @@
 	"rv_secret_copied": "Password copiata",
 	"rv_download": "Scarica",
 	"rv_new": "Crea la mia nota",
+	"rv_leave_gone": "Questa nota non può più essere riaperta. Uscire senza salvarla?",
+	"rv_leave_unsure": "Questa nota potrebbe non poter più essere riaperta. Uscire senza salvarla?",
 	"not_found_title": "Nota non trovata",
 	"not_found_description": "Potrebbe essere scaduta, aver raggiunto l'ultima lettura o essere stata eliminata dal suo autore.",
 	"link_incomplete_title": "Link incompleto",

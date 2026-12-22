@@ -183,6 +183,8 @@
 	"rv_secret_copied": "Passwort kopiert",
 	"rv_download": "Herunterladen",
 	"rv_new": "Eigene Notiz erstellen",
+	"rv_leave_gone": "Diese Notiz lässt sich nicht noch einmal öffnen. Seite verlassen, ohne sie zu speichern?",
+	"rv_leave_unsure": "Diese Notiz lässt sich vielleicht nicht noch einmal öffnen. Seite verlassen, ohne sie zu speichern?",
 	"not_found_title": "Notiz nicht gefunden",
 	"not_found_description": "Sie ist vielleicht abgelaufen, hat die maximale Anzahl an Aufrufen erreicht oder wurde von ihrem Ersteller gelöscht.",
 	"link_incomplete_title": "Unvollständiger Link",

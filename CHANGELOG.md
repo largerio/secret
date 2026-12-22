@@ -8,6 +8,10 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ## [Unreleased]
 
+### Fixed
+
+- A note read for the last time exists only on the page that shows it, and a reload, a closed tab, Back or "Create my own note" lost it without a word. Leaving the page now asks first, until the note's text is copied and all its files are downloaded. A note its link still opens is left without a question, as before. Browsers on iOS ask before a link or Back only: they let no page ask before it is reloaded or closed.
+
 ## [1.8.4] - 2026-12-21
 
 ### Security
