@@ -23,6 +23,7 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 - A note sent in one request is limited to two chunks plus 1 MiB: 9 MiB by default, down from 101 MiB. The web app, the SDK and the command line already send larger notes in an upload session, chunk by chunk.
 - The server encrypts each chunk as it arrives, in a single buffer, where it made several copies of it first: an upload costs it less memory, and about 10% less CPU time.
 - The server decrypts its own layer in place, and writes the JSON of a format 0 note as it sends it: reading a note takes its size in memory, or its longest chunk's, where it took several times that.
+- The API compresses its description (`/api/v1/openapi.json`) once, in Brotli too, and its other answers no more: each compression held 256 KB of memory until its client had read the answer.
 - With S3 storage, a chunk goes to the bucket piece by piece. Over HTTPS, all of it was copied in memory for as long as the bucket took to receive it.
 
 ### Fixed

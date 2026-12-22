@@ -50,12 +50,6 @@ export interface SiteRoutes {
 	/** The site's headers on what it answers, `api` on the API's paths. */
 	readonly securityHeaders: (api: MiddlewareHandler) => MiddlewareHandler;
 	/**
-	 * `middleware` on the API's paths alone: compress() there, since the site
-	 * sends copies it compressed once, and must never compress per request
-	 * what it answers (a client asking for deflate only gets the file as it is).
-	 */
-	readonly apiOnly: (middleware: MiddlewareHandler) => MiddlewareHandler;
-	/**
 	 * A path nothing answered: the shell with a 404, which the app renders as
 	 * its error page, for a GET outside the API; undefined for the API's 404.
 	 */
@@ -129,7 +123,6 @@ export function createSiteRoutes(
 				? embeddedHeaders(c, next)
 				: siteHeaders(c, next);
 		},
-		apiOnly: (middleware) => (c, next) => (isApiPath(c.req.path) ? middleware(c, next) : next()),
 		notFound(c) {
 			// Hono answers a HEAD with its GET's headers, but the request keeps its method.
 			const method = c.req.method;

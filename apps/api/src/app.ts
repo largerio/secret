@@ -3,7 +3,6 @@ import { CAP_CHALLENGE_EXPIRES_MS, CAP_CHALLENGE_SIZE } from "@largerio/secret-s
 import { INSTANCE_LIMITS } from "@largerio/secret-shared/site";
 import { Scalar } from "@scalar/hono-api-reference";
 import { Hono, type MiddlewareHandler } from "hono";
-import { compress } from "hono/compress";
 import { type BuildInfo, UNKNOWN_BUILD } from "./buildInfo.js";
 import { type AppConfig, pageConfigOf } from "./config.js";
 import type { AppDatabase } from "./db/index.js";
@@ -38,6 +37,7 @@ import {
 import { createNotesService } from "./notes/service.js";
 import { createCapRoutes } from "./routes/cap.js";
 import { createCrawlerRoutes } from "./routes/crawlers.js";
+import { createDescription } from "./routes/description.js";
 import { noteErrorToHttp } from "./routes/notes/errorStatus.js";
 import { createNotesRoutes } from "./routes/notes/index.js";
 import type { Site } from "./site/load.js";
@@ -139,7 +139,6 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const apiSecurityHeaders = createSecurityHeaders({ skipPaths: ["/api/v1/docs"] });
 	app.use("*", siteRoutes ? siteRoutes.securityHeaders(apiSecurityHeaders) : apiSecurityHeaders);
 	app.use("*", createCors([new URL(config.appUrl).origin]));
-	app.use("*", siteRoutes ? siteRoutes.apiOnly(compress()) : compress());
 
 	// Around the limits and the auth below, which answer before reading a body.
 	app.use("*", createCloseAfterError());
@@ -292,15 +291,20 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const limits = Object.fromEntries(INSTANCE_LIMITS.map((limit) => [limit, pageConfig[limit]]));
 	v1.get("/config", (c) => c.json(limits));
 
-	v1.doc31("/openapi.json", {
-		openapi: "3.1.0",
-		info: {
-			title: "Secret API",
-			version: build.version,
-			description:
-				"Zero-knowledge encrypted note and file sharing API. Data is encrypted client-side before transmission; the server never sees plaintext.",
-		},
-	});
+	v1.get(
+		"/openapi.json",
+		createDescription(() =>
+			v1.getOpenAPI31Document({
+				openapi: "3.1.0",
+				info: {
+					title: "Secret API",
+					version: build.version,
+					description:
+						"Zero-knowledge encrypted note and file sharing API. Data is encrypted client-side before transmission; the server never sees plaintext.",
+				},
+			}),
+		),
+	);
 
 	v1.get(
 		"/docs",

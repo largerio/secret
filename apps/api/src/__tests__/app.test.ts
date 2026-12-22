@@ -345,6 +345,24 @@ describe("createApp — versioned API", () => {
 		expect(doc.info.version).toBe("1.4.1");
 	});
 
+	it("compresses nothing per request", async () => {
+		const compression = vi.spyOn(globalThis, "CompressionStream");
+		const app = makeApp();
+		for (const [path, encoding] of [
+			["/api/v1/openapi.json", "gzip"],
+			["/api/v1/docs", null],
+			["/api/v1/config", null],
+			["/api/nope", null],
+			["/robots.txt", null],
+		] as const) {
+			const res = await app.request(path, { headers: { "Accept-Encoding": "gzip" } });
+			expect(res.headers.get("content-encoding"), path).toBe(encoding);
+			await res.arrayBuffer();
+		}
+		expect(compression).not.toHaveBeenCalled();
+		compression.mockRestore();
+	});
+
 	it("documents every route's errors as problem details", async () => {
 		const res = await makeApp().request("/api/v1/openapi.json");
 		const doc = (await res.json()) as {

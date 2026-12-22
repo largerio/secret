@@ -375,23 +375,17 @@ describe("a read", () => {
 		await allFree();
 	});
 
-	it.each(["identity", "gzip"])(
-		"of JSON as %s gives its room back once its client leaves",
-		async (encoding) => {
-			const id = await createWhole(9 * 1024 * 1024);
-			const client = request(`${baseUrl}/api/v1/notes/${id}`, {
-				headers: { "Accept-Encoding": encoding },
-				agent: false,
-			});
-			client.on("error", () => {});
-			client.end();
-			await new Promise((resolve) => client.on("response", resolve));
-			expect(await isFree(memory.transfers, TRANSFERS)).toBe(false);
+	it("of JSON gives its room back once its client leaves", async () => {
+		const id = await createWhole(9 * 1024 * 1024);
+		const client = request(`${baseUrl}/api/v1/notes/${id}`, { agent: false });
+		client.on("error", () => {});
+		client.end();
+		await new Promise((resolve) => client.on("response", resolve));
+		expect(await isFree(memory.transfers, TRANSFERS)).toBe(false);
 
-			client.destroy();
-			await allFree();
-		},
-	);
+		client.destroy();
+		await allFree();
+	});
 
 	it("gives its room back once its client takes nothing for too long", async () => {
 		const id = await createChunked(256);

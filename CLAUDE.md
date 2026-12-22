@@ -109,7 +109,8 @@ Schema change: edit `apps/api/src/db/schema.ts`, run `pnpm db:generate` in
   bounded, and the requests of each are served in turn (`connections.ts`); a
   client that takes nothing any more is cut off (`stall.ts`); an early refusal
   reaches its client (`linger.ts`). While answers left unread fill the memory,
-  every request but the probes waits (`middleware/memoryGuard.ts`).
+  every request but the probes waits (`middleware/memoryGuard.ts`). Nothing is
+  compressed per request: each compression holds 256 KB until it is read.
 - `src/site/`: serves `apps/web/build/` from memory. `load.ts` refuses to
   start on a bad build (one without exactly one file of messages per
   language but English, among others), or an `en.json` missing a message the
