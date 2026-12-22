@@ -678,11 +678,12 @@ own `{"success": false, "message": "<why>"}`, not with problem details. A
 well-formed `/redeem` spends the challenge whether the solutions are right or
 wrong, so each challenge can only be redeemed once.
 
-The write token goes in `X-Cap-Token`, and is good for one write. The
-instance deletes it as soon as it has checked it, before looking at the rest
-of the request, so a write refused afterwards (by validation, say) has still
-spent it. Using it a second time answers `401`. Challenges and tokens live in
-the instance's memory, so a restart forgets them.
+The write token goes in `X-Cap-Token`, and is good for one write. A write
+that is refused (by validation, say), or fails, has still spent it. Only a
+`server_busy` leaves it as it was: the same request can be sent again with it,
+until it expires. Using a token a second time, or in two requests at once,
+answers `401`. Challenges and tokens live in the instance's memory, so a
+restart forgets them.
 
 `/api/cap/challenge` and `/api/cap/redeem` share a rate limit, counted per
 address separately from the note endpoints: 60 requests a minute, multiplied
@@ -780,7 +781,7 @@ know falls back on the status.
 | `internal_error` | 500 | A server error |
 | `note_corrupted` | 500 | A note the server can't open |
 | `upload_corrupted` | 500 | An upload session the server can't read |
-| `server_busy` | 503 | A request body, or a note to serve, that the instance had no room for in memory, after a wait. Nothing was stored or spent: the same request can be sent again |
+| `server_busy` | 503 | A request body, or a note to serve, that the instance had no room for in memory, after a wait. Nothing was stored or spent, [proof of work](#proof-of-work) included: the same request can be sent again |
 | `storage_quota_exceeded` | 507 | The instance's storage quota is full |
 
 A `429` carries `Retry-After`, in seconds, and so does a `server_busy`.

@@ -1,9 +1,13 @@
 import { verifyApiKeyBuffers } from "@largerio/secret-shared/auth";
 import type { Context, MiddlewareHandler } from "hono";
 import { cap } from "../routes/cap.js";
+import { gotNoRoom } from "./bodyLimit.js";
 import { problem } from "./problem.js";
 
 const unauthorized = (c: Context) => problem(c, 401, "unauthorized", "Unauthorized");
+
+/** The proof-of-work tokens of the requests under way. */
+const inUse = new Set<string>();
 
 /**
  * Write authentication (PROTOCOL.md): an API key the operator configured, or a
@@ -33,12 +37,26 @@ export function createWriteAuth(apiKeys: ReadonlyArray<string>): MiddlewareHandl
 			return unauthorized(c);
 		}
 
-		// keepToken: false makes the PoW token single-use (replay protection).
-		const { success } = await cap.validateToken(capToken, { keepToken: false });
-		if (!success) {
+		// Good for one request (replay protection): no other can use it meanwhile.
+		if (inUse.has(capToken)) {
 			return unauthorized(c);
 		}
-
-		await next();
+		inUse.add(capToken);
+		try {
+			const { success } = await cap.validateToken(capToken, { keepToken: true });
+			if (!success) {
+				return unauthorized(c);
+			}
+			await next();
+		} finally {
+			// Spent, however the request ended. One turned away for want of room keeps
+			// its own, for as long as it had left: its client sends it again, and has
+			// solved a challenge for it already.
+			if (!gotNoRoom(c)) {
+				await cap.validateToken(capToken, { keepToken: false });
+			}
+			// Once spent, never before: it would be good for another request.
+			inUse.delete(capToken);
+		}
 	};
 }

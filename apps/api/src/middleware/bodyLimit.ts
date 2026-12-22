@@ -96,6 +96,7 @@ export function createBodyLimits(limits: BodyLimits, memory: Memory): Middleware
 
 		const source = c.req.raw;
 		const body = limitBody(source, rule, declared, memory);
+		c.set(REFUSAL, body.refusal);
 		const { headers, signal } = source;
 		const init = { method, headers, signal, body: body.stream, duplex: "half" };
 		c.req.raw = new Request(source.url, init as RequestInit);
@@ -113,6 +114,18 @@ export function createBodyLimits(limits: BodyLimits, memory: Memory): Middleware
 			c.res = refuse(c, refusal);
 		}
 	};
+}
+
+/** Where a request keeps why its body was refused, for the middlewares within. */
+const REFUSAL = "bodyRefusal";
+
+/**
+ * Whether the request's body got no room in time: `server_busy` is its answer,
+ * whatever its route made of a body that never came, and nothing of it is kept.
+ */
+export function gotNoRoom(c: Context): boolean {
+	const refusal = c.get(REFUSAL) as (() => ProblemException | undefined) | undefined;
+	return refusal?.()?.code === "server_busy";
 }
 
 /** The length a request gives for its body, or undefined when it gives none. */
