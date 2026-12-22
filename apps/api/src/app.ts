@@ -10,7 +10,7 @@ import { type AppConfig, pageConfigOf } from "./config.js";
 import type { AppDatabase } from "./db/index.js";
 import { createHealthCheck, createReadiness } from "./health.js";
 import { type Logger, log } from "./logger.js";
-import { createMemory, type Memory, memoryTotal } from "./memory.js";
+import { createMemory, type Memory, memoryTotal, SMALL_BODY } from "./memory.js";
 import {
 	type AppMetrics,
 	createMetrics,
@@ -95,10 +95,13 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const build = deps.build ?? UNKNOWN_BUILD;
 	const metrics =
 		deps.metrics ?? createMetrics({ db, build, quotaBytes: config.storageQuotaBytes, logger });
+	const bodyLimits = bodyLimitsOf(config);
 	const memory =
 		deps.memory ??
 		createMemory({
 			total: memoryTotal({ constrained: process.constrainedMemory(), physical: totalmem() }),
+			// A chunk, or a note of its size with the form that carries it.
+			kept: bodyLimits.chunk + SMALL_BODY,
 		});
 
 	// robots.txt and the sitemap: the API's, though outside /api/.
@@ -141,7 +144,7 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	// Around the limits and the auth below, which answer before reading a body.
 	app.use("*", createCloseAfterError());
 
-	app.use("*", createBodyLimits(bodyLimitsOf(config), memory));
+	app.use("*", createBodyLimits(bodyLimits, memory));
 
 	// Per-IP rate limits, one bound per endpoint class:
 	//   create   30/min — the scarcest resource (every call stores a new note)

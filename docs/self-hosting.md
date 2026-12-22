@@ -282,15 +282,16 @@ at once than fit in it. The others wait their turn, for 30 seconds at most,
 then get `503` with the code `server_busy`, and a note refused this way keeps
 its reads. Notes under 64 KB never wait.
 
-256 MB (`mem_limit: 256m` in compose) is enough for a small team: about 15
-large files can go up or down at the very same time. With 512 MB, about 35
+256 MB (`mem_limit: 256m` in compose) is enough for a small team: 13 large
+files can go down at the very same time, or 17 go up. With 512 MB, 32 or 41
 can, and past 1 GB more memory changes nothing. Count the transfers that run
 at once, not the size of the files, which only go through a chunk at a time:
-a larger `CHUNK_SIZE` takes more room for each.
+chunks twice as large (`CHUNK_SIZE`) let half as many through.
 
 Slow downloads take more room than the others, since the system also keeps
 what a connection hasn't received yet, up to 4 MB each. One that receives
-nothing at all for 5 minutes is cut off.
+nothing at all for 5 minutes is cut off. However many there are, they always
+leave room for a chunk to go up: uploads get slower, and don't stop.
 
 ---
 

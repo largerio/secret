@@ -10,6 +10,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.js";
 import { type AppConfig, parseConfig } from "../config.js";
 import { type AppDatabase, createDatabase } from "../db/index.js";
+import { createMemory, SMALL_BODY } from "../memory.js";
 import { DEFAULT_BODY_LIMIT } from "../middleware/bodyLimit.js";
 import { LocalStorage } from "../storage/local.js";
 import { countedBody, streamed } from "./bodies.js";
@@ -21,6 +22,11 @@ vi.mock("../routes/cap.js", () => ({
 	cap: { validateToken: vi.fn(() => Promise.resolve({ success: true })) },
 	createCapRoutes: () => new Hono(),
 }));
+
+vi.mock("../memory.js", async (importOriginal) => {
+	const original = await importOriginal<typeof import("../memory.js")>();
+	return { ...original, createMemory: vi.fn(original.createMemory) };
+});
 
 const TEST_DB_PATH = "./data/app-test.db";
 const TEST_FILES_PATH = "./data/app-test-files";
@@ -354,6 +360,16 @@ describe("createApp — versioned API", () => {
 		const res = await makeApp().request("/api/v1/notes/aBcDeFgHiJkL/exists");
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual({ exists: false });
+	});
+});
+
+describe("createApp — memory for large bodies", () => {
+	it("keeps room for a chunk to go up, or a note of its size and its form", () => {
+		makeApp(buildConfig({ chunkSize: 5_000_000 }));
+		expect(createMemory).toHaveBeenLastCalledWith({
+			total: expect.any(Number),
+			kept: 5_000_000 + 1024 + SMALL_BODY,
+		});
 	});
 });
 

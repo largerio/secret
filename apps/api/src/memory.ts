@@ -46,7 +46,9 @@ export interface MemoryBudget {
 	 * too many wait already, since a waiting request takes memory too.
 	 *
 	 * An answer gives its whole length in `sent`: room for what the kernel will
-	 * hold of it is reserved too.
+	 * hold of it is reserved too. Answers leave at their clients' pace, so they
+	 * never take the last of the room (createMemory's `kept`): a request's body
+	 * that fits in it goes in, whoever waits before it.
 	 */
 	acquire(
 		bytes: number,
@@ -146,9 +148,14 @@ export function socketMemory(root = ""): number {
 	}
 }
 
-interface Waiter {
+/** What a reservation is for: its bytes, and for an answer, the kernel's part. */
+interface Need {
 	readonly bytes: number;
 	readonly ahead: number;
+	readonly isAnswer: boolean;
+}
+
+interface Waiter extends Need {
 	readonly grant: (reservation: Reservation) => void;
 }
 
@@ -165,12 +172,18 @@ interface Waiter {
  */
 export function createMemory(options: {
 	readonly total: number;
+	/**
+	 * What answers leave of the transfers to the requests' bodies: an upload's
+	 * chunk, so that slow downloads never keep every upload waiting.
+	 */
+	readonly kept?: number;
 	readonly maxWaitMs?: number;
 	readonly collect?: () => void;
 	readonly sockets?: () => number;
 }): Memory {
 	const {
 		total,
+		kept = 0,
 		maxWaitMs = MAX_WAIT_MS,
 		collect = fullCollection(),
 		sockets = socketMemory,
@@ -194,27 +207,42 @@ export function createMemory(options: {
 		dropped += bytes;
 	}
 
-	/** A budget of `capacity`, which `inKernel` takes its part of. */
-	function budget(capacity: number, inKernel: () => number): MemoryBudget {
-		let reserved = 0;
-		// The kernel's part of it, for the answers under way.
+	/**
+	 * A budget of `capacity`, which `inKernel` takes its part of. Answers leave
+	 * its last `kept` bytes to the bodies.
+	 */
+	function budget(capacity: number, kept: number, inKernel: () => number): MemoryBudget {
+		let bodies = 0;
+		let answers = 0;
+		// What the answers under way reserved for the kernel.
 		let sending = 0;
 		// In order of arrival, which a Set keeps.
 		const waiting = new Set<Waiter>();
 		let poll: NodeJS.Timeout | undefined;
 
-		/** What is reserved, and what the kernel holds past its part, for the slow and the gone. */
-		const taken = (): number => reserved + Math.max(0, inKernel() - sending);
+		/** What the kernel holds past what was reserved for it: for the slow, and the gone. */
+		const unreserved = (): number => Math.max(0, inKernel() - sending);
 
-		const fits = (bytes: number): boolean => {
-			const now = taken();
-			return (reserved === 0 && now <= capacity / 8) || now + bytes <= capacity;
-		};
+		/** What the budget comes to with `need`: to an answer, what is kept is taken. */
+		const totalWith = ({ bytes, ahead, isAnswer }: Need): number =>
+			(isAnswer ? Math.max(bodies, kept) : bodies) + answers + unreserved() + bytes + ahead;
 
-		function reserve(bytes: number, ahead = 0): Reservation {
+		/** Whether `need` can be served now, `behind` others who wait or not. */
+		function fits(need: Need, behind: boolean): boolean {
+			if (!need.isAnswer && bodies + need.bytes <= kept) return true;
+			if (behind) return false;
+			const alone = answers === 0 && bodies <= kept && unreserved() <= capacity / 8;
+			return alone || totalWith(need) <= capacity;
+		}
+
+		function reserve({ bytes, ahead, isAnswer }: Need): Reservation {
+			const count = (sign: 1 | -1): void => {
+				if (isAnswer) answers += sign * (bytes + ahead);
+				else bodies += sign * bytes;
+				sending += sign * ahead;
+			};
 			hold(bytes);
-			reserved += bytes + ahead;
-			sending += ahead;
+			count(1);
 			let released = false;
 			return {
 				renew() {
@@ -225,39 +253,43 @@ export function createMemory(options: {
 					if (released) return;
 					released = true;
 					drop(bytes);
-					reserved -= bytes + ahead;
-					sending -= ahead;
+					count(-1);
 					admit();
 				},
 			};
 		}
 
-		/** Serves those who wait, in order, up to the first who does not fit yet. */
+		/** Serves those who wait, in order. Behind one who does not fit yet, only what is kept is left. */
 		function admit(): void {
+			let behind = false;
 			for (const waiter of waiting) {
-				if (!fits(waiter.bytes + waiter.ahead)) return;
-				waiting.delete(waiter);
-				waiter.grant(reserve(waiter.bytes, waiter.ahead));
+				if (fits(waiter, behind)) {
+					waiting.delete(waiter);
+					waiter.grant(reserve(waiter));
+				} else {
+					behind = true;
+				}
 			}
 		}
 
 		return {
 			tryAcquire(bytes) {
 				if (bytes <= SMALL_BODY) return UNCOUNTED;
-				const spare = waiting.size === 0 && taken() + bytes <= capacity / 2;
-				return spare ? reserve(bytes) : undefined;
+				const need = { bytes, ahead: 0, isAnswer: true };
+				const spare = waiting.size === 0 && totalWith(need) <= capacity / 2;
+				return spare ? reserve(need) : undefined;
 			},
 
 			async acquire(bytes, { signal, sent = 0 } = {}) {
 				if (bytes <= SMALL_BODY) return UNCOUNTED;
-				const ahead = Math.min(sent, SENT_AHEAD);
-				if (waiting.size === 0 && fits(bytes + ahead)) return reserve(bytes, ahead);
+				const need = { bytes, ahead: Math.min(sent, SENT_AHEAD), isAnswer: sent > 0 };
+				if (fits(need, waiting.size > 0)) return reserve(need);
 				if (waiting.size >= maxWaiting || signal?.aborted) {
 					throw new ServerBusyError();
 				}
 
 				const { promise, resolve, reject } = Promise.withResolvers<Reservation>();
-				const waiter: Waiter = { bytes, ahead, grant: resolve };
+				const waiter: Waiter = { ...need, grant: resolve };
 				waiting.add(waiter);
 				const leave = (): void => {
 					waiting.delete(waiter);
@@ -281,5 +313,9 @@ export function createMemory(options: {
 	}
 
 	const work = Math.floor(total / 4);
-	return { transfers: budget(total - work, sockets), work: budget(work, () => 0) };
+	const transfers = total - work;
+	return {
+		transfers: budget(transfers, Math.min(kept, transfers / 2), sockets),
+		work: budget(work, 0, () => 0),
+	};
 }

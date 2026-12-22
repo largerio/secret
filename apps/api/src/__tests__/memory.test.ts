@@ -17,7 +17,7 @@ import { isFree } from "./budgets.js";
 const MiB = 1024 * 1024;
 
 /** A memory of 32 MiB: 24 for the transfers, 8 for the work, 16 waiting at most in each. */
-function testMemory(options: { collect?: () => void; sockets?: () => number } = {}) {
+function testMemory(options: { kept?: number; collect?: () => void; sockets?: () => number } = {}) {
 	return createMemory({ total: 32 * MiB, collect: () => {}, sockets: () => 0, ...options });
 }
 
@@ -173,6 +173,80 @@ describe("a memory budget", () => {
 		expect(await isFree(transfers, SMALL_BODY + 1)).toBe(false);
 		all.release();
 		expect(await isFree(transfers, 24 * MiB)).toBe(true);
+	});
+});
+
+describe("the room kept for bodies", () => {
+	/** An answer of a 4 MiB chunk at a time: 5 MiB, with the kernel's part. */
+	const answer = (transfers: MemoryBudget) => transfers.acquire(4 * MiB, { sent: 100 * MiB });
+
+	it("is never an answer's", async () => {
+		const { transfers } = testMemory({ kept: 4 * MiB });
+		await Promise.all([answer(transfers), answer(transfers), answer(transfers)]);
+		// 15 MiB of the 24 are taken, and 4 kept.
+		expect(await isFree(transfers, 4 * MiB, 100 * MiB)).toBe(true);
+		expect(await isFree(transfers, 4 * MiB + 1, 100 * MiB)).toBe(false);
+		expect(await isFree(transfers, 9 * MiB)).toBe(true);
+	});
+
+	it("goes to a body whoever waits before it, one after the other", async () => {
+		const { transfers } = testMemory({ kept: 4 * MiB });
+		const answers = await Promise.all(Array.from({ length: 4 }, () => answer(transfers)));
+		const granted: string[] = [];
+		const slow = answer(transfers).then(() => granted.push("answer"));
+		const first = await transfers.acquire(4 * MiB);
+		const second = ask(transfers, granted, "second", 3);
+		const third = ask(transfers, granted, "third", 1);
+		await settle();
+		expect(granted).toEqual([]);
+
+		first.release();
+		await settle();
+		expect(granted).toEqual(["second", "third"]);
+		answers[0]?.release();
+		await Promise.all([slow, second, third]);
+		expect(granted).toEqual(["second", "third", "answer"]);
+	});
+
+	it("is all that a body may take before who waits", async () => {
+		const { transfers } = testMemory({ kept: 4 * MiB });
+		const answers = await Promise.all(Array.from({ length: 3 }, () => answer(transfers)));
+		const granted: string[] = [];
+		const large = transfers.acquire(9 * MiB, { sent: 100 * MiB }).then(() => granted.push("large"));
+		await transfers.acquire(4 * MiB);
+		// 5 MiB are free, which the large answer waits for more of.
+		const behind = ask(transfers, granted, "behind", 1);
+		await settle();
+		expect(granted).toEqual([]);
+
+		answers[0]?.release();
+		answers[1]?.release();
+		await Promise.all([large, behind]);
+		expect(granted).toEqual(["large", "behind"]);
+	});
+
+	it("does not hold back a reservation larger than the budget", async () => {
+		const { transfers } = testMemory({ kept: 4 * MiB });
+		const body = await transfers.acquire(4 * MiB);
+		expect(await isFree(transfers, 100 * MiB)).toBe(true);
+		expect(await isFree(transfers, 100 * MiB, 100 * MiB)).toBe(true);
+		body.release();
+
+		await transfers.acquire(4 * MiB + 1);
+		expect(await isFree(transfers, 100 * MiB)).toBe(false);
+	});
+
+	it("is not spared either", () => {
+		const { transfers } = testMemory({ kept: 4 * MiB });
+		expect(transfers.tryAcquire(8 * MiB + 1)).toBeUndefined();
+		expect(transfers.tryAcquire(8 * MiB)).toBeDefined();
+	});
+
+	it("is half of the transfers at most", async () => {
+		const { transfers } = testMemory({ kept: 100 * MiB });
+		await transfers.acquire(6 * MiB, { sent: 100 * MiB });
+		expect(await isFree(transfers, 4 * MiB, 100 * MiB)).toBe(true);
+		expect(await isFree(transfers, 4 * MiB + 1, 100 * MiB)).toBe(false);
 	});
 });
 
