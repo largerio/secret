@@ -6,17 +6,24 @@ import { resetStalled } from "../stall.js";
 const STALL_MS = 200;
 const KiB = 1024;
 
+// What must happen is waited for as long as a busy machine may need.
+const PATIENCE = { timeout: 20_000 };
+vi.setConfig({ testTimeout: 25_000 });
+
 // Real connections: what is told apart is what the kernel took.
 let server: Server;
 
 /** A server that answers `size` bytes to everything, and a client that has asked. */
-async function ask(size: number): Promise<{ client: Socket; answered: ReturnType<typeof vi.fn> }> {
+async function ask(
+	size: number,
+	stallMs = STALL_MS,
+): Promise<{ client: Socket; answered: ReturnType<typeof vi.fn> }> {
 	const answered = vi.fn();
 	server = createServer((_, res) => {
 		res.on("close", () => answered(res.writableFinished));
 		res.end(Buffer.alloc(size));
 	});
-	resetStalled(server, STALL_MS);
+	resetStalled(server, stallMs);
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const client = connect((server.address() as AddressInfo).port, "127.0.0.1");
 	client.pause();
@@ -49,7 +56,7 @@ describe("resetStalled", () => {
 	it("resets the connection of a client that takes nothing", async () => {
 		const size = 32 * KiB * KiB;
 		const { client, answered } = await ask(size);
-		await vi.waitFor(() => expect(answered).toHaveBeenCalledOnce(), 20 * STALL_MS);
+		await vi.waitFor(() => expect(answered).toHaveBeenCalledOnce(), PATIENCE);
 		expect(answered).toHaveBeenCalledWith(false);
 
 		const { received, error } = await rest(client);
@@ -59,7 +66,9 @@ describe("resetStalled", () => {
 
 	it("leaves one that takes some of it now and then", async () => {
 		const size = 32 * KiB * KiB;
-		const { client, answered } = await ask(size);
+		// Client and server share this thread: longer than anything holds it up.
+		const stallMs = 1000;
+		const { client, answered } = await ask(size, stallMs);
 		const started = performance.now();
 		let received = 0;
 		await new Promise<void>((resolve) => {
@@ -67,12 +76,12 @@ describe("resetStalled", () => {
 				received += bytes.length;
 				client.pause();
 				if (received >= size) resolve();
-				else setTimeout(() => client.resume(), 2);
+				else setTimeout(() => client.resume(), 5);
 			});
 			client.resume();
 		});
-		expect(performance.now() - started).toBeGreaterThan(2 * STALL_MS);
-		await vi.waitFor(() => expect(answered).toHaveBeenCalledWith(true));
+		expect(performance.now() - started).toBeGreaterThan(2 * stallMs);
+		await vi.waitFor(() => expect(answered).toHaveBeenCalledWith(true), PATIENCE);
 		client.destroy();
 	});
 
@@ -83,7 +92,7 @@ describe("resetStalled", () => {
 		const closed = new Promise<void>((resolve) => {
 			server.on("connection", (socket) => socket.on("close", () => resolve()));
 		});
-		await vi.waitFor(() => expect(answered).toHaveBeenCalledWith(true));
+		await vi.waitFor(() => expect(answered).toHaveBeenCalledWith(true), PATIENCE);
 		await closed;
 
 		const { received, error } = await rest(client);

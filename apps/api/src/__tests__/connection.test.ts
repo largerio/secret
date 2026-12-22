@@ -10,15 +10,22 @@ import { SECRETSTREAM_ABYTES } from "@largerio/secret-crypto";
 import { encodeEnvelope } from "@largerio/secret-shared";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AppDatabase, createDatabase } from "../db/index.js";
 import { notes as notesTable } from "../db/schema.js";
-import { createMemory, fullCollection, ServerBusyError } from "../memory.js";
+import {
+	createMemory,
+	fullCollection,
+	type Memory,
+	type MemoryBudget,
+	ServerBusyError,
+} from "../memory.js";
 import type { NotesService } from "../notes/service.js";
 import { resetStalled } from "../stall.js";
-import { LocalStorage } from "../storage/local.js";
+import type { StorageBackend } from "../storage/index.js";
 import { isFree } from "./budgets.js";
 import { problemOf } from "./problems.js";
+import { memoryStorage } from "./storageDoubles.js";
 import { createTestApp, createTestNotesService } from "./testApp.js";
 
 vi.mock("../routes/cap.js", () => ({
@@ -27,21 +34,38 @@ vi.mock("../routes/cap.js", () => ({
 }));
 
 const TEST_DB_PATH = "./data/connection-test.db";
-const TEST_FILES_PATH = "./data/connection-test-files";
 const CHUNK_SIZE = 64 * 1024;
 const API_KEY = randomBytes(32).toString("base64url");
+
+// Nothing here is timed: what must happen is waited for, as long as a machine
+// busy with other tests may need, and what must not happen would take longer.
+const PATIENCE = { timeout: 20_000 };
+vi.setConfig({ testTimeout: 25_000, hookTimeout: 25_000 });
+
 /** What the bodies in transfer may take, of 4 MiB in all. */
 const TRANSFERS = 3 * 1024 * 1024;
-const MAX_WAIT_MS = 500;
-const memory = createMemory({
-	total: 4 * 1024 * 1024,
-	maxWaitMs: MAX_WAIT_MS,
-	sockets: () => 0,
+const testMemory = (maxWaitMs?: number): Memory =>
+	createMemory({
+		total: 4 * 1024 * 1024,
+		sockets: () => 0,
+		...(maxWaitMs === undefined ? {} : { maxWaitMs }),
+	});
+
+/**
+ * The memory of the test under way: one that finds what the test before has yet
+ * to give back would wait for it. A request waits longer than a test, unless the
+ * test is about its refusal.
+ */
+let memory: Memory;
+const currentBudget = (name: "transfers" | "work"): MemoryBudget => ({
+	acquire: (...asked) => memory[name].acquire(...asked),
+	tryAcquire: (bytes) => memory[name].tryAcquire(bytes),
 });
+const appMemory: Memory = { transfers: currentBudget("transfers"), work: currentBudget("work") };
 
 let sqlite: ReturnType<typeof createDatabase>["sqlite"];
 let db: AppDatabase;
-let storage: LocalStorage;
+let storage: StorageBackend;
 /** Writes notes straight into what the server serves. */
 let notes: NotesService;
 let server: ServerType;
@@ -53,14 +77,15 @@ function removeFiles(): void {
 	for (const path of [TEST_DB_PATH, `${TEST_DB_PATH}-wal`, `${TEST_DB_PATH}-shm`]) {
 		rmSync(path, { force: true });
 	}
-	rmSync(TEST_FILES_PATH, { recursive: true, force: true });
 }
 
 beforeAll(async () => {
 	removeFiles();
-	mkdirSync(TEST_FILES_PATH, { recursive: true });
+	mkdirSync("./data", { recursive: true });
 	({ db, sqlite } = createDatabase(TEST_DB_PATH));
-	storage = new LocalStorage(TEST_FILES_PATH);
+	// Synced to the disk at each commit otherwise: once for each chunk of a note.
+	sqlite.exec("PRAGMA synchronous = OFF");
+	storage = memoryStorage();
 	const instance = {
 		db,
 		serverKey: randomBytes(32),
@@ -68,11 +93,15 @@ beforeAll(async () => {
 		env: { CHUNK_SIZE: String(CHUNK_SIZE), API_KEY },
 	};
 	notes = createTestNotesService(instance);
-	const { app, stop } = createTestApp({ ...instance, memory });
+	const { app, stop } = createTestApp({ ...instance, memory: appMemory });
 	stopApp = stop;
 	appFetch = app.fetch;
 	server = await listen(appFetch);
 	baseUrl = `http://127.0.0.1:${String(portOf(server))}`;
+});
+
+beforeEach(() => {
+	memory = testMemory();
 });
 
 afterEach(() => {
@@ -127,6 +156,7 @@ describe("a request whose body waits for room", () => {
 	const headers = { "Content-Type": "application/json", Authorization: `Bearer ${API_KEY}` };
 
 	it("tells its client when there was none in time, and serves the next one", async () => {
+		memory = testMemory(1);
 		const held = await memory.transfers.acquire(TRANSFERS);
 		const refused = await fetch(`${baseUrl}/api/v1/notes`, {
 			method: "POST",
@@ -152,7 +182,7 @@ describe("a request whose body waits for room", () => {
 		});
 		client.on("error", () => {});
 		client.write("x".repeat(100 * 1024));
-		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce(), PATIENCE);
 		await acquire.mock.results[0]?.value;
 		expect(await isFree(memory.transfers, TRANSFERS)).toBe(false);
 		client.destroy();
@@ -171,13 +201,11 @@ describe("a request whose body waits for room", () => {
 		});
 		client.on("error", () => {});
 		client.write("{");
-		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
-		const started = performance.now();
+		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce(), PATIENCE);
 		client.destroy();
 
+		// As it leaves: the end of its wait comes after the test's.
 		await expect(acquire.mock.results[0]?.value).rejects.toThrow(ServerBusyError);
-		// Not at the end of its wait: as soon as it left.
-		expect(performance.now() - started).toBeLessThan(MAX_WAIT_MS - 100);
 		held.release();
 		expect(await isFree(memory.transfers, TRANSFERS)).toBe(true);
 	});
@@ -229,8 +257,12 @@ describe("a read", () => {
 	];
 	const readCountOf = (id: string) =>
 		db.select().from(notesTable).where(eq(notesTable.id, id)).get()?.readCount;
+	/** Once the answers under way have given their room back. */
+	const allFree = () =>
+		vi.waitFor(async () => expect(await isFree(memory.transfers, TRANSFERS)).toBe(true), PATIENCE);
 
 	it.each(reads)("of /:id$path waits for room, and costs nothing without", async (read) => {
+		memory = testMemory(1);
 		const id = await read.create();
 		const url = `${baseUrl}/api/v1/notes/${id}${read.path}`;
 		const held = await memory.transfers.acquire(TRANSFERS);
@@ -248,7 +280,7 @@ describe("a read", () => {
 		expect(served.status).toBe(200);
 		expect((await served.arrayBuffer()).byteLength).toBeGreaterThanOrEqual(SIZE);
 		expect(readCountOf(id)).toBe(1);
-		await vi.waitFor(async () => expect(await isFree(memory.transfers, TRANSFERS)).toBe(true));
+		await allFree();
 	});
 
 	it.each(reads)("of /:id$path leaves the queue when its client leaves", async (read) => {
@@ -262,12 +294,10 @@ describe("a read", () => {
 		});
 		client.on("error", () => {});
 		client.end(read.init.body);
-		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
-		const started = performance.now();
+		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce(), PATIENCE);
 		client.destroy();
 
 		await expect(acquire.mock.results[0]?.value).rejects.toThrow(ServerBusyError);
-		expect(performance.now() - started).toBeLessThan(MAX_WAIT_MS - 100);
 		held.release();
 		expect(readCountOf(id)).toBe(0);
 	});
@@ -289,13 +319,13 @@ describe("a read", () => {
 				before = loaded;
 				expect(still).toBe(true);
 			},
-			{ interval: 200, timeout: 10_000 },
+			{ interval: 200, ...PATIENCE },
 		);
 		expect(load.mock.calls.length).toBeLessThan(count);
 		expect(await isFree(memory.transfers, TRANSFERS)).toBe(false);
 
 		client.destroy();
-		await vi.waitFor(async () => expect(await isFree(memory.transfers, TRANSFERS)).toBe(true));
+		await allFree();
 		expect(load.mock.calls.length).toBeLessThan(count);
 	});
 
@@ -334,10 +364,10 @@ describe("a read", () => {
 			// Those loaded ahead of the client, and the one it is at.
 			const kept = chunks.slice(0, -5).filter((chunk) => chunk.deref() !== undefined);
 			expect(kept).toEqual([]);
-		});
+		}, PATIENCE);
 		client.destroy();
 		watched.readChunk = load;
-		await vi.waitFor(async () => expect(await isFree(memory.transfers, TRANSFERS)).toBe(true));
+		await allFree();
 	});
 
 	it.each(["identity", "gzip"])(
@@ -354,7 +384,7 @@ describe("a read", () => {
 			expect(await isFree(memory.transfers, TRANSFERS)).toBe(false);
 
 			client.destroy();
-			await vi.waitFor(async () => expect(await isFree(memory.transfers, TRANSFERS)).toBe(true));
+			await allFree();
 		},
 	);
 
@@ -362,14 +392,14 @@ describe("a read", () => {
 		const id = await createChunked(256);
 		const own = await listen(appFetch);
 		resetStalled(own as Server, 200);
+		const acquire = vi.spyOn(memory.transfers, "acquire");
 		const client = connect(portOf(own), "127.0.0.1");
 		client.on("error", () => {});
 		client.write(`GET /api/v1/notes/${id}/stream HTTP/1.1\r\nHost: localhost\r\n\r\n`);
-		await vi.waitFor(async () => expect(await isFree(memory.transfers, TRANSFERS)).toBe(false));
+		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce(), PATIENCE);
+		await acquire.mock.results[0]?.value;
 
-		await vi.waitFor(async () => expect(await isFree(memory.transfers, TRANSFERS)).toBe(true), {
-			timeout: 5_000,
-		});
+		await allFree();
 		expect(readCountOf(id)).toBe(1);
 		client.destroy();
 		await new Promise((resolve) => own.close(resolve));
