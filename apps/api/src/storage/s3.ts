@@ -104,21 +104,32 @@ function isNotFoundError(err: unknown): boolean {
  * timeout cannot see this: above 6 s it is set 3 s into the request and
  * dropped once the headers are in, so a body that stopped arriving after a
  * quick answer would hang the request for good.
+ *
+ * It is written where it stays as it arrives, S3 having announced its length:
+ * kept in pieces until the last, then assembled, it would take twice its size.
  */
 async function streamToBuffer(
-	body: { transformToWebStream(): ReadableStream },
+	body: { transformToWebStream(): ReadableStream<Uint8Array> },
+	length: number | undefined,
 	idleMs: number,
 ): Promise<Buffer> {
-	const chunks: Uint8Array[] = [];
+	const whole = length === undefined ? undefined : Buffer.allocUnsafeSlow(length);
+	const pieces: Uint8Array[] = [];
+	let received = 0;
 	const reader = body.transformToWebStream().getReader();
 
 	for (;;) {
 		const { done, value } = await readWithin(reader, idleMs);
 		if (done) break;
-		chunks.push(value);
+		if (whole) {
+			whole.set(value, received);
+		} else {
+			pieces.push(value);
+		}
+		received += value.length;
 	}
 
-	return Buffer.concat(chunks);
+	return whole?.subarray(0, received) ?? Buffer.concat(pieces);
 }
 
 async function readWithin<T>(
@@ -240,7 +251,7 @@ export class S3Storage implements StorageBackend {
 			throw new StorageNotFoundError("Empty response from S3");
 		}
 
-		return streamToBuffer(response.Body, this.timeouts.idleMs);
+		return streamToBuffer(response.Body, response.ContentLength, this.timeouts.idleMs);
 	}
 
 	async saveChunk(noteId: string, chunkIndex: number, data: Buffer): Promise<string> {
@@ -280,7 +291,7 @@ export class S3Storage implements StorageBackend {
 			throw new StorageNotFoundError("Empty response from S3");
 		}
 
-		return streamToBuffer(response.Body, this.timeouts.idleMs);
+		return streamToBuffer(response.Body, response.ContentLength, this.timeouts.idleMs);
 	}
 
 	async purge(noteId: string): Promise<void> {

@@ -469,14 +469,17 @@ refused proof. The answer doesn't say whether the note is gone; `/exists`
 does, through `passwordAttemptsLeft`, or with `{"exists": false}` once the
 note is deleted.
 
-Once the proofs check out, the server serves the note. It spends a read as
-soon as it has loaded the first message. The answer is `200`, with
-`Content-Type: application/octet-stream`. The body holds every message's
-ciphertext in order, each preceded by its length as a 4-byte unsigned
-big-endian integer, whether the note was uploaded in one request or in a
-session. A message can therefore be at most 4,294,967,295 bytes long, which
-is why an instance's `chunkSize` stays 17 bytes below that. The headers
-carry the rest:
+Once the proofs check out, the server waits for room in memory for the note,
+30 seconds at most. If there is still none, it answers `503` with the code
+`server_busy`, and has spent no read and counted no attempt.
+
+Then it serves the note. It spends a read as soon as it has loaded the first
+message. The answer is `200`, with `Content-Type: application/octet-stream`.
+The body holds every message's ciphertext in order, each preceded by its
+length as a 4-byte unsigned big-endian integer, whether the note was uploaded
+in one request or in a session. A message can therefore be at most
+4,294,967,295 bytes long, which is why an instance's `chunkSize` stays 17
+bytes below that. The headers carry the rest:
 
 | Header | Value |
 |--------|-------|
@@ -487,7 +490,8 @@ carry the rest:
 
 For a note uploaded in one request, `Content-Length` gives the body's length
 (4 bytes, plus the message). For a session, the length isn't known before the
-note is read.
+note is read. The server closes the connection of a reader that takes nothing
+of the body for 5 minutes, and the read stays spent.
 
 When the reads spent reach `maxReads`, the server deletes the note. A note
 that never existed, has expired, was burned or was deleted answers `404`, and
@@ -495,7 +499,8 @@ nothing tells these cases apart. Every note endpoint answers `400` to an id
 that isn't 12 characters from the alphabet above.
 
 A client MUST NOT retry a read on its own. A retry could spend a second read,
-or get a `404` instead of the real error.
+or get a `404` instead of the real error. After a `server_busy` alone it MAY:
+nothing was spent.
 
 The reader opens the messages with the envelope it derived the proofs from.
 The [format 0 reads](#format-0-reads) answer `400` to a format 1 note without
@@ -775,7 +780,7 @@ know falls back on the status.
 | `internal_error` | 500 | A server error |
 | `note_corrupted` | 500 | A note the server can't open |
 | `upload_corrupted` | 500 | An upload session the server can't read |
-| `server_busy` | 503 | A request body the instance had no room for in memory, after a wait. Nothing was stored: the same request can be sent again |
+| `server_busy` | 503 | A request body, or a note to serve, that the instance had no room for in memory, after a wait. Nothing was stored or spent: the same request can be sent again |
 | `storage_quota_exceeded` | 507 | The instance's storage quota is full |
 
 A `429` carries `Retry-After`, in seconds, and so does a `server_busy`.
@@ -1116,7 +1121,8 @@ decrypted anything yet, so a wrong password spends a read. Ask for the
 password before reading a note whose `hasPassword` is true.
 
 These reads answer `405` to `HEAD`, which would otherwise spend a read and
-deliver nothing. Deletion, the `404` of a note that is gone, and the rule
+deliver nothing. The wait for room in memory, the 5 minutes given to a reader
+that takes nothing, deletion, the `404` of a note that is gone, and the rule
 against retrying a read are the same as in format 1.
 
 ### Limits of format 0

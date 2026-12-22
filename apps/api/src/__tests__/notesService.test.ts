@@ -15,12 +15,21 @@ import { HTTPException } from "hono/http-exception";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AppDatabase, createDatabase } from "../db/index.js";
 import { notes as notesTable, pendingDeletions, uploadChunks } from "../db/schema.js";
+import {
+	createMemory,
+	fullCollection,
+	type Memory,
+	type Reservation,
+	ServerBusyError,
+} from "../memory.js";
 import { NoteError, type NoteErrorCode } from "../notes/errors.js";
 import { assertPadded } from "../notes/padding.js";
 import {
 	inStorage,
 	placementOf,
+	servedAtOnce,
 	settlePasswordAttempt,
+	storedSize,
 	takePasswordAttempt,
 } from "../notes/rows.js";
 import { createServerLayer, SEALED_CHUNK_OVERHEAD } from "../notes/serverLayer.js";
@@ -30,8 +39,11 @@ import type { ChunkedOpening, NoteSettings } from "../notes/types.js";
 import { noteErrorToHttp } from "../routes/notes/errorStatus.js";
 import { StorageNotFoundError } from "../storage/index.js";
 import { LocalStorage } from "../storage/local.js";
+import { isFree } from "./budgets.js";
 import { holdFirstChunkWrite } from "./storageDoubles.js";
 import { createTestNotesService } from "./testApp.js";
+
+const MiB = 1024 * 1024;
 
 const TEST_DB_PATH = "./data/notes-service-test.db";
 const TEST_FILES_PATH = "./data/notes-service-test-files";
@@ -172,9 +184,10 @@ function chunkCountOf(id: string): number | null | undefined {
 }
 
 /** A chunked note of the given chunks, uploaded through a session. */
-async function uploadChunked(chunks: Buffer[], fileCount = 1) {
+async function uploadChunked(chunks: Buffer[], fileCount = 1, maxReads = 1) {
 	const session = notes.openUpload({
 		...CHUNKED_SETTINGS,
+		maxReads,
 		fileCount,
 		chunkCount: chunks.length,
 	});
@@ -196,8 +209,9 @@ describe("the notes service", () => {
 
 		expect(notes.check(id)).toMatchObject({ maxReads: 1, readCount: 0, chunked: false });
 
-		const { ciphertext, meta } = await notes.read(id);
-		expect(ciphertext.toString()).toBe("ciphertext");
+		const { chunks, byteLength, meta } = await notes.read(id);
+		expect(await chunksOf(chunks)).toEqual([Buffer.from("ciphertext")]);
+		expect(byteLength).toBe("ciphertext".length);
 		expect(meta.opening.clientNonce).toBe("nonce");
 
 		expect(notes.check(id)).toBeUndefined();
@@ -364,7 +378,8 @@ describe("the notes service", () => {
 	});
 
 	it("frees a chunk once its write is refused", async () => {
-		const session = notes.openUpload({ ...CHUNKED_SETTINGS, fileCount: 1, chunkCount: 1 });
+		const settings = { ...CHUNKED_SETTINGS, maxReads: 2, fileCount: 1, chunkCount: 1 };
+		const session = notes.openUpload(settings);
 		const chunk = Buffer.from("chunk");
 		const send = (hash: string) =>
 			notes.receiveChunk({ uploadId: session.uploadId, index: 0, hash, readBody: asBody(chunk) });
@@ -766,40 +781,342 @@ describe("where a note is stored", () => {
 	});
 });
 
-describe("chunkStream", () => {
-	it("loads nothing before the reader asks", async () => {
-		const load = vi.fn(async () => Buffer.from("chunk"));
-		chunkStream({ count: 3, first: Buffer.from("first"), load, onEnd: async () => {} });
+describe("the memory a read takes", () => {
+	const KiB = 1024;
+	const CHUNK = 128 * KiB;
+	/** What the transfers may take, of 4 MiB in all. */
+	const TRANSFERS = 3 * KiB * KiB;
+	let memory: Memory;
 
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(load).not.toHaveBeenCalled();
+	beforeEach(() => {
+		memory = createMemory({
+			total: 4 * KiB * KiB,
+			maxWaitMs: 50,
+			collect: () => {},
+			sockets: () => 0,
+		});
+		notes = createTestNotesService({
+			db,
+			serverKey: randomBytes(32),
+			storage,
+			memory,
+			env: { CHUNK_SIZE: String(CHUNK) },
+		});
 	});
 
-	it("ends once when a cancel races a chunk still loading", async () => {
-		let release: (chunk: Buffer) => void = () => {};
-		const onEnd = vi.fn(async () => {});
-		const reader = chunkStream({
-			count: 2,
-			first: Buffer.from("first"),
-			load: () =>
-				new Promise<Buffer>((resolve) => {
-					release = resolve;
-				}),
-			onEnd,
-		}).getReader();
+	// Read more than once: a burned note would be purged on the way.
+	const settings = (fileCount: number) => ({ ...SETTINGS, maxReads: 3, fileCount });
+	/** A format 1 note's one message, of the size class `bytes`. */
+	const message = (bytes: number): Buffer => randomBytes(bytes + SECRETSTREAM_ABYTES);
+	const whole = async (content: Buffer, settings: NoteSettings) => ({
+		id: (await notes.create(content, settings)).id,
+		content: [content],
+	});
 
+	/** The five ways a note is stored and read, each of a note that takes its turn. */
+	const reads: readonly {
+		readonly note: string;
+		/** Its length, a power of 2 that is a size class. */
+		readonly create: (
+			length: number,
+		) => Promise<{ readonly id: string; readonly content: readonly Buffer[] }>;
+		readonly read: (
+			id: string,
+			signal?: AbortSignal,
+		) => Promise<{ readonly chunks: ReadableStream<Uint8Array> }>;
+	}[] = [
+		{
+			note: "a format 0 note without files",
+			create: (length) => whole(randomBytes(length), settings(0)),
+			read: (id, signal) => notes.read(id, signal),
+		},
+		{
+			note: "a format 0 note with files",
+			create: (length) => whole(randomBytes(length), settings(1)),
+			read: (id, signal) => notes.read(id, signal),
+		},
+		{
+			note: "a format 0 note sent in a session",
+			create: async (length) => {
+				const content = [length, length, 100].map((size) => randomBytes(size));
+				return { id: (await uploadChunked(content, 1, 3)).id, content };
+			},
+			read: (id, signal) => notes.stream(id, signal),
+		},
+		{
+			note: "a format 1 note sent whole",
+			create: (length) => whole(message(length), format1Settings(1, { maxReads: 3 })),
+			read: (id, signal) => notes.readWithProofs(id, PROOFS, signal),
+		},
+		{
+			note: "a format 1 note sent in a session",
+			create: async (length) => {
+				const content = [message(length / 2), message(length / 2)];
+				return {
+					id: (await uploadFormat1(format1Settings(1, { maxReads: 3 }), content)).id,
+					content,
+				};
+			},
+			read: (id, signal) => notes.readWithProofs(id, PROOFS, signal),
+		},
+	];
+	const LARGE = CHUNK;
+
+	describe.each(reads)("for $note", ({ create, read }) => {
+		it("is waited for before anything is loaded or spent", async () => {
+			const { id, content } = await create(LARGE);
+			const loads = [vi.spyOn(storage, "read"), vi.spyOn(storage, "readChunk")];
+			const all = await memory.transfers.acquire(TRANSFERS);
+			const reading = read(id);
+			await new Promise((resolve) => setImmediate(resolve));
+			for (const load of loads) {
+				expect(load).not.toHaveBeenCalled();
+			}
+			expect(notes.check(id)).toMatchObject({ readCount: 0 });
+
+			all.release();
+			expect(await chunksOf((await reading).chunks)).toEqual(content);
+			expect(notes.check(id)).toMatchObject({ readCount: 1 });
+			expect(await isFree(memory.transfers, TRANSFERS)).toBe(true);
+		});
+
+		it("costs no read when there is none in time, nor once the reader leaves", async () => {
+			const { id, content } = await create(LARGE);
+			const all = await memory.transfers.acquire(TRANSFERS);
+			await expect(read(id)).rejects.toThrow(ServerBusyError);
+
+			const reader = new AbortController();
+			const reading = expect(read(id, reader.signal)).rejects.toThrow(ServerBusyError);
+			reader.abort();
+			await reading;
+
+			all.release();
+			expect(notes.check(id)).toMatchObject({ readCount: 0 });
+			expect(await chunksOf((await read(id)).chunks)).toEqual(content);
+		});
+
+		it("stays taken until the reader has had it all", async () => {
+			const { id, content } = await create(LARGE);
+			const reader = (await read(id)).chunks.getReader();
+			for (const chunk of content) {
+				expect(Buffer.from((await reader.read()).value ?? []).equals(chunk)).toBe(true);
+				expect(await isFree(memory.transfers, TRANSFERS)).toBe(false);
+			}
+
+			expect((await reader.read()).done).toBe(true);
+			await vi.waitFor(async () => expect(await isFree(memory.transfers, TRANSFERS)).toBe(true));
+		});
+
+		it("is given back by a reader that leaves", async () => {
+			const { id } = await create(LARGE);
+			const { chunks } = await read(id);
+			expect(await isFree(memory.transfers, TRANSFERS)).toBe(false);
+			await chunks.cancel();
+			await vi.waitFor(async () => expect(await isFree(memory.transfers, TRANSFERS)).toBe(true));
+		});
+
+		it("is given back when the note expired while it was waited for", async () => {
+			const { id } = await create(LARGE);
+			const all = await memory.transfers.acquire(TRANSFERS);
+			const reading = refusal(() => read(id));
+			const past = new Date(Date.now() - 1000);
+			db.update(notesTable).set({ expiresAt: past }).where(eq(notesTable.id, id)).run();
+			all.release();
+
+			expect(await reading).toBe("note_not_found");
+			expect(await isFree(memory.transfers, TRANSFERS)).toBe(true);
+			const row = db.select().from(notesTable).where(eq(notesTable.id, id)).get();
+			expect(row?.readCount).toBe(0);
+		});
+
+		it("is not waited for by a small note", async () => {
+			const { id, content } = await create(16 * KiB);
+			await memory.transfers.acquire(TRANSFERS);
+			expect(await chunksOf((await read(id)).chunks)).toEqual(content);
+		});
+	});
+
+	it("is never short for a chunked note once its read has begun", async () => {
+		const content = Array.from({ length: 6 }, () => randomBytes(CHUNK));
+		const { id } = await uploadChunked(content, 1, 3);
+		const all = await memory.transfers.acquire(TRANSFERS - MiB);
+		const load = vi.spyOn(storage, "readChunk");
+		const reader = (await notes.stream(id)).chunks.getReader();
+		const waiting = memory.transfers.acquire(MiB);
+
+		// Its one place, chunk after chunk: loaded when the last has been taken.
+		for (const [index, chunk] of content.entries()) {
+			expect(Buffer.from((await reader.read()).value ?? []).equals(chunk)).toBe(true);
+			expect(load).toHaveBeenCalledTimes(index + 1);
+		}
+		expect((await reader.read()).done).toBe(true);
+		all.release();
+		(await waiting).release();
+		expect(await isFree(memory.transfers, TRANSFERS)).toBe(true);
+	});
+
+	it("is what the note has stored, or its longest chunk", () => {
+		const row = { encryptedData: Buffer.alloc(0), filePath: null, chunkCount: null, sizeBytes: 0 };
+		const longest = 4 * KiB;
+		expect(servedAtOnce({ ...row, encryptedData: Buffer.alloc(100) }, longest)).toBe(100);
+		expect(storedSize({ ...row, encryptedData: Buffer.alloc(100) })).toBe(100);
+		expect(servedAtOnce({ ...row, filePath: "x", sizeBytes: 9 * KiB }, longest)).toBe(9 * KiB);
+
+		const chunked = (chunkCount: number, sizeBytes: number) =>
+			servedAtOnce({ ...row, chunkCount, sizeBytes }, longest);
+		expect(chunked(1, KiB)).toBe(KiB);
+		expect(chunked(5, 17 * KiB)).toBe(longest);
+		expect(storedSize({ ...row, chunkCount: 5, sizeBytes: 17 * KiB })).toBe(17 * KiB);
+		// Written when the instance took longer chunks.
+		expect(chunked(2, 15 * KiB)).toBe(7.5 * KiB);
+	});
+
+	it("is taken for the most there was when the row does not say", () => {
+		const row = { encryptedData: Buffer.alloc(0), sizeBytes: 0 };
+		expect(servedAtOnce({ ...row, filePath: "x", chunkCount: null }, 4 * KiB)).toBe(128 * MiB);
+		expect(servedAtOnce({ ...row, filePath: null, chunkCount: 1000 }, 4 * MiB)).toBe(4 * MiB);
+	});
+});
+
+describe("chunkStream", () => {
+	/** A place in memory, and whether it is still held. */
+	function place() {
+		const release = vi.fn();
+		const renew = vi.fn();
+		return { release, renew, held: () => release.mock.calls.length === 0 };
+	}
+
+	/** A stream of `count` chunks, each load settled by hand. */
+	function heldStream(count: number, sparePlace: () => Reservation | undefined = () => undefined) {
+		const loads: PromiseWithResolvers<Buffer>[] = [];
+		const first = place();
+		const onEnd = vi.fn(async () => {});
+		const chunks = chunkStream({
+			count,
+			first: Buffer.from("first"),
+			place: first,
+			sparePlace,
+			load: () => {
+				const load = Promise.withResolvers<Buffer>();
+				loads.push(load);
+				return load.promise;
+			},
+			onEnd,
+		});
+		return { reader: chunks.getReader(), loads, first, onEnd };
+	}
+
+	const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+	it("loads nothing before the reader asks", async () => {
+		const { loads } = heldStream(3, place);
+		await settle();
+		expect(loads).toHaveLength(0);
+	});
+
+	it("loads each chunk in the place of the last when there is none to spare", async () => {
+		const { reader, loads, first, onEnd } = heldStream(3);
+		await reader.read();
+		expect(loads).toHaveLength(0);
+
+		for (const text of ["second", "third"]) {
+			const reading = reader.read();
+			await settle();
+			loads.at(-1)?.resolve(Buffer.from(text));
+			expect(Buffer.from((await reading).value ?? []).toString()).toBe(text);
+		}
+		expect(loads).toHaveLength(2);
+		expect(first.renew).toHaveBeenCalledTimes(2);
+		expect(first.held()).toBe(true);
+		expect(onEnd).not.toHaveBeenCalled();
+
+		expect((await reader.read()).done).toBe(true);
+		await settle();
+		expect(first.held()).toBe(false);
+		expect(onEnd).toHaveBeenCalledOnce();
+	});
+
+	it("has let go of a chunk by the time another takes its place", async () => {
+		const collect = fullCollection();
+		const kept: boolean[] = [];
+		let last: WeakRef<Buffer> | undefined;
+		const chunkOf = (): Buffer => {
+			const chunk = Buffer.allocUnsafeSlow(MiB);
+			last = new WeakRef(chunk);
+			return chunk;
+		};
+		const renew = (): void => {
+			collect();
+			kept.push(last?.deref() !== undefined);
+		};
+		const chunks = chunkStream({
+			count: 4,
+			first: chunkOf(),
+			place: { renew, release: () => {} },
+			sparePlace: () => undefined,
+			load: async () => chunkOf(),
+			onEnd: async () => {},
+		});
+		const reader = chunks.getReader();
+		for (let read = 0; read < 4; read++) {
+			await reader.read();
+			await settle();
+		}
+		expect(kept).toEqual([false, false, false]);
+	});
+
+	it("loads four chunks ahead of the reader while there is room", async () => {
+		const spares: ReturnType<typeof place>[] = [];
+		const { reader, loads, first } = heldStream(7, () => {
+			const spare = place();
+			spares.push(spare);
+			return spare;
+		});
+		await reader.read();
+		expect(loads).toHaveLength(4);
+
+		// The next chunk takes the place of the last, and leaves its own to others.
+		loads[0]?.resolve(Buffer.from("second"));
+		await reader.read();
+		expect(first.held()).toBe(true);
+		expect(first.renew).not.toHaveBeenCalled();
+		expect(loads).toHaveLength(5);
+		expect(spares.map((spare) => spare.held())).toEqual([false, true, true, true, true]);
+	});
+
+	it("gives every place back once a load fails, when no load needs it any more", async () => {
+		const spares = [place(), place()];
+		const unused = [...spares];
+		const { reader, loads, first, onEnd } = heldStream(4, () => unused.shift());
+		await reader.read();
+		loads[0]?.reject(new Error("disk"));
+		await expect(reader.read()).rejects.toThrow("disk");
+		await settle();
+
+		expect(onEnd).toHaveBeenCalledOnce();
+		expect([first, ...spares].map((each) => each.held())).toEqual([false, false, true]);
+		loads[1]?.resolve(Buffer.from("late"));
+		await settle();
+		expect(spares[1]?.held()).toBe(false);
+	});
+
+	it("ends once when a cancel races a chunk still loading, which keeps its place", async () => {
+		const { reader, loads, first, onEnd } = heldStream(2);
 		expect(Buffer.from((await reader.read()).value ?? [])).toEqual(Buffer.from("first"));
 		// Let the pull for the second chunk start and wait on its load.
 		const waiting = reader.read();
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await settle();
 		await reader.cancel();
 		expect(await waiting).toEqual({ done: true, value: undefined });
+		expect(onEnd).toHaveBeenCalledOnce();
+		expect(first.held()).toBe(true);
 
 		// The chunk lands after the cancel: it cannot be enqueued, and must not
 		// end the stream a second time.
-		release(Buffer.from("late"));
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(onEnd).toHaveBeenCalledTimes(1);
+		loads[0]?.resolve(Buffer.from("late"));
+		await settle();
+		expect(first.held()).toBe(false);
+		expect(onEnd).toHaveBeenCalledOnce();
 	});
 });
 

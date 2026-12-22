@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { gunzipSync } from "node:zlib";
 import { problemOf } from "./problems.js";
 // Extends Zod with `.openapi()` before `@largerio/secret-shared` builds its
 // schemas, as the routes expect (the production entry point does the same).
@@ -739,6 +740,24 @@ describe("GET /api/v1/notes/:id", () => {
 		expect(json.expiresAt).toBeDefined();
 		expect(new Date(json.createdAt).getTime()).not.toBeNaN();
 		expect(new Date(json.expiresAt).getTime()).not.toBeNaN();
+	});
+
+	it.each([0, 1, 2])("answers a large note whole, %i bytes past a multiple of 3", async (past) => {
+		const encryptedData = randomBytes(450_000 + past).toString("base64");
+		const { id } = await createTestNote({ encryptedData });
+
+		const res = await app.request(`/api/v1/notes/${id}`);
+		const body = await res.text();
+		expect(res.headers.get("Content-Type")).toBe("application/json");
+		expect(res.headers.get("Content-Length")).toBe(String(body.length));
+		expect(JSON.parse(body)).toMatchObject({ encryptedData, fileCount: 0 });
+
+		const compressed = await app.request(`/api/v1/notes/${id}`, {
+			headers: { "Accept-Encoding": "gzip" },
+		});
+		expect(compressed.headers.get("Content-Encoding")).toBe("gzip");
+		expect(compressed.headers.get("Content-Length")).toBeNull();
+		expect(gunzipSync(await compressed.arrayBuffer()).toString()).toBe(body);
 	});
 
 	it("returns 404 for a non-existent note", async () => {

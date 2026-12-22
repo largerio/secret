@@ -96,7 +96,14 @@ Schema change: edit `apps/api/src/db/schema.ts`, run `pnpm db:generate` in
 - `src/middleware/`: rate limits (`rateLimit.ts`, client address from
   `ADDRESS_HEADER`/`XFF_DEPTH` or `TRUSTED_PROXIES`), security headers
   (`security.ts`), problem details (`problem.ts`), request id and logs
-  (`requestContext.ts`).
+  (`requestContext.ts`), body limits (`bodyLimit.ts`: a body is read when its
+  route asks for it, and a large one once there is room for it).
+- `src/memory.ts`: the memory large bodies share, requests and answers, sized
+  from the container's limit. Code that holds a whole body or chunk reserves
+  it there first. A read reserves before it is spent, and gives the room back
+  once its client has taken the bytes (`notes/stream.ts`,
+  `routes/notes/delivery.ts`); a client that takes nothing any more is cut off
+  (`stall.ts`).
 - `src/site/`: serves `apps/web/build/` from memory. `load.ts` refuses to
   start on a bad build (one without exactly one file of messages per
   language but English, among others), or an `en.json` missing a message the

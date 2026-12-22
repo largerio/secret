@@ -4,7 +4,7 @@ import { UNKNOWN_BUILD } from "../buildInfo.js";
 import { type AppConfig, parseConfig } from "../config.js";
 import type { AppDatabase } from "../db/index.js";
 import { createLogger, type Logger } from "../logger.js";
-import type { Memory } from "../memory.js";
+import { createMemory, type Memory } from "../memory.js";
 import { createMetrics } from "../metrics.js";
 import { createNotesService, type NotesService } from "../notes/service.js";
 import type { Site } from "../site/load.js";
@@ -60,6 +60,8 @@ export function createTestNotesService(options: {
 	readonly serverKey: Buffer;
 	readonly storage: StorageBackend;
 	readonly env?: Record<string, string>;
+	/** What ciphertexts may take on their way to their readers: plenty by default. */
+	readonly memory?: Memory;
 }): NotesService {
 	const config = testConfig(options.serverKey, options.env);
 	return createNotesService({
@@ -73,6 +75,7 @@ export function createTestNotesService(options: {
 			logger: createLogger({ write: () => {} }),
 		}),
 		limits: config,
+		transfers: (options.memory ?? createMemory({ total: 64 * 1024 * 1024 })).transfers,
 	});
 }
 

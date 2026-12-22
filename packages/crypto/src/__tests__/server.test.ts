@@ -3,18 +3,18 @@ import { describe, expect, it } from "vitest";
 import {
 	generateServerKey,
 	parseServerKey,
-	serverDecrypt,
+	serverDecryptInPlace,
 	serverEncrypt,
 	startServerEncryption,
 } from "../server.js";
 
-describe("serverEncrypt / serverDecrypt", () => {
+describe("serverEncrypt / serverDecryptInPlace", () => {
 	const serverKey = randomBytes(32);
 
 	it("roundtrips data", () => {
 		const data = new Uint8Array([1, 2, 3, 4, 5]);
 		const { encrypted, iv } = serverEncrypt(data, serverKey);
-		const decrypted = serverDecrypt(encrypted, iv, serverKey);
+		const decrypted = serverDecryptInPlace(encrypted, iv, serverKey);
 		expect(new Uint8Array(decrypted)).toEqual(data);
 	});
 
@@ -22,7 +22,7 @@ describe("serverEncrypt / serverDecrypt", () => {
 		const data = new Uint8Array([42]);
 		const { encrypted, iv } = serverEncrypt(data, serverKey);
 		const wrongKey = randomBytes(32);
-		expect(() => serverDecrypt(encrypted, iv, wrongKey)).toThrow();
+		expect(() => serverDecryptInPlace(encrypted, iv, wrongKey)).toThrow();
 	});
 
 	it("produces different ciphertexts for the same data", () => {
@@ -36,7 +36,7 @@ describe("serverEncrypt / serverDecrypt", () => {
 	it("handles empty data", () => {
 		const data = new Uint8Array(0);
 		const { encrypted, iv } = serverEncrypt(data, serverKey);
-		const decrypted = serverDecrypt(encrypted, iv, serverKey);
+		const decrypted = serverDecryptInPlace(encrypted, iv, serverKey);
 		expect(new Uint8Array(decrypted)).toEqual(data);
 	});
 
@@ -44,40 +44,64 @@ describe("serverEncrypt / serverDecrypt", () => {
 		const data = new Uint8Array(1024 * 1024);
 		data.fill(42);
 		const { encrypted, iv } = serverEncrypt(data, serverKey);
-		const decrypted = serverDecrypt(encrypted, iv, serverKey);
+		const decrypted = serverDecryptInPlace(encrypted, iv, serverKey);
 		expect(new Uint8Array(decrypted)).toEqual(data);
+	});
+
+	it("decrypts where the data is", () => {
+		const data = randomBytes(200_000);
+		const { encrypted, iv } = serverEncrypt(data, serverKey);
+		const decrypted = serverDecryptInPlace(encrypted, iv, serverKey);
+		expect(decrypted.equals(data)).toBe(true);
+		expect(decrypted.buffer).toBe(encrypted.buffer);
+		expect(decrypted.byteOffset).toBe(encrypted.byteOffset);
+	});
+
+	it("takes no more memory than the result, the garbage collector's share included", () => {
+		const size = 8 * 1024 * 1024;
+		const data = Buffer.alloc(size);
+		const taken = (work: () => void): number => {
+			const before = process.memoryUsage().arrayBuffers;
+			work();
+			return process.memoryUsage().arrayBuffers - before;
+		};
+
+		let sealed = serverEncrypt(Buffer.alloc(1), serverKey);
+		expect(taken(() => (sealed = serverEncrypt(data, serverKey)))).toBeLessThan(1.25 * size);
+		const open = () => serverDecryptInPlace(sealed.encrypted, sealed.iv, serverKey);
+		expect(taken(open)).toBeLessThan(0.25 * size);
 	});
 
 	it("throws on data too short for auth tag", () => {
 		const iv = randomBytes(12);
 		const tooShort = Buffer.from([1, 2, 3]);
-		expect(() => serverDecrypt(tooShort, iv, serverKey)).toThrow("too short for auth tag");
+		expect(() => serverDecryptInPlace(tooShort, iv, serverKey)).toThrow("too short for auth tag");
 	});
 
 	it("roundtrips data bound to matching AAD", () => {
 		const data = new Uint8Array([1, 2, 3, 4, 5]);
 		const aad = Buffer.from("note-id-123");
 		const { encrypted, iv } = serverEncrypt(data, serverKey, aad);
-		const decrypted = serverDecrypt(encrypted, iv, serverKey, aad);
+		const decrypted = serverDecryptInPlace(encrypted, iv, serverKey, aad);
 		expect(new Uint8Array(decrypted)).toEqual(data);
 	});
 
 	it("fails decryption when AAD does not match", () => {
 		const data = new Uint8Array([1, 2, 3]);
 		const { encrypted, iv } = serverEncrypt(data, serverKey, Buffer.from("note-a"));
-		expect(() => serverDecrypt(encrypted, iv, serverKey, Buffer.from("note-b"))).toThrow();
+		expect(() => serverDecryptInPlace(encrypted, iv, serverKey, Buffer.from("note-b"))).toThrow();
 	});
 
 	it("fails decryption when AAD is missing but was used to encrypt", () => {
 		const data = new Uint8Array([1, 2, 3]);
 		const { encrypted, iv } = serverEncrypt(data, serverKey, Buffer.from("note-a"));
-		expect(() => serverDecrypt(encrypted, iv, serverKey)).toThrow();
+		expect(() => serverDecryptInPlace(encrypted, iv, serverKey)).toThrow();
 	});
 
 	it("fails decryption when AAD is supplied but was not used to encrypt", () => {
 		const data = new Uint8Array([1, 2, 3]);
 		const { encrypted, iv } = serverEncrypt(data, serverKey);
-		expect(() => serverDecrypt(encrypted, iv, serverKey, Buffer.from("note-a"))).toThrow();
+		expect(() => serverDecryptInPlace(encrypted, iv, serverKey, Buffer.from("note-a"))).toThrow();
 	});
 });
 
@@ -100,7 +124,9 @@ describe("startServerEncryption", () => {
 			const encrypted = encryption.finish();
 
 			expect(encrypted).toHaveLength(data.length + 16);
-			expect(serverDecrypt(encrypted, encryption.iv, serverKey, aad).equals(data)).toBe(true);
+			expect(serverDecryptInPlace(encrypted, encryption.iv, serverKey, aad).equals(data)).toBe(
+				true,
+			);
 		}
 	});
 
@@ -110,7 +136,7 @@ describe("startServerEncryption", () => {
 		const result = encryption.finish();
 
 		expect(result.subarray(0, 12)).toEqual(encryption.iv);
-		expect(serverDecrypt(result.subarray(12), encryption.iv, serverKey).toString()).toBe(
+		expect(serverDecryptInPlace(result.subarray(12), encryption.iv, serverKey).toString()).toBe(
 			"less than its capacity",
 		);
 	});

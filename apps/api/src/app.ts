@@ -21,7 +21,7 @@ import { createWriteAuth } from "./middleware/auth.js";
 import { bodyLimitsOf, createBodyLimits } from "./middleware/bodyLimit.js";
 import { createCloseAfterError } from "./middleware/connection.js";
 import { createErrorHandler } from "./middleware/errorHandler.js";
-import { problem } from "./middleware/problem.js";
+import { busyToHttp, problem } from "./middleware/problem.js";
 import {
 	classifyNotesPath,
 	createClientAddress,
@@ -108,7 +108,11 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const app = new Hono<AppEnv>();
 
 	app.onError(
-		createErrorHandler({ debug: config.debug, logger, toHttpException: noteErrorToHttp }),
+		createErrorHandler({
+			debug: config.debug,
+			logger,
+			toHttpException: (err) => noteErrorToHttp(err) ?? busyToHttp(err),
+		}),
 	);
 
 	app.notFound((c) => siteRoutes?.notFound(c) ?? problem(c, 404, "not_found", "Not found"));
@@ -264,9 +268,17 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	// it: a format 1 read is a POST too, and needs none.
 	v1.route(
 		"/notes",
-		createNotesRoutes(createNotesService({ db, serverKey, storage, metrics, limits: config }), {
-			writeAuth: createWriteAuth(config.apiKeys),
-		}),
+		createNotesRoutes(
+			createNotesService({
+				db,
+				serverKey,
+				storage,
+				metrics,
+				limits: config,
+				transfers: memory.transfers,
+			}),
+			{ writeAuth: createWriteAuth(config.apiKeys) },
+		),
 	);
 
 	// The limits of the pages' settings, and only them: the pages and the

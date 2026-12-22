@@ -1,14 +1,8 @@
 import { DEFAULT_CHUNK_SIZE } from "@largerio/secret-shared";
 import type { Context, MiddlewareHandler } from "hono";
 import type { AppConfig } from "../config.js";
-import {
-	type Memory,
-	type MemoryBudget,
-	type Reservation,
-	ServerBusyError,
-	SMALL_BODY,
-} from "../memory.js";
-import { ProblemException, problem } from "./problem.js";
+import { type Memory, type MemoryBudget, type Reservation, SMALL_BODY } from "../memory.js";
+import { busyToHttp, ProblemException, problem } from "./problem.js";
 
 /**
  * Limit for every request body that is not a note payload: /upload/init, Cap's
@@ -102,7 +96,8 @@ export function createBodyLimits(limits: BodyLimits, memory: Memory): Middleware
 
 		const source = c.req.raw;
 		const body = limitBody(source, rule, declared, memory);
-		const init = { method, headers: source.headers, body: body.stream, duplex: "half" };
+		const { headers, signal } = source;
+		const init = { method, headers, signal, body: body.stream, duplex: "half" };
 		c.req.raw = new Request(source.url, init as RequestInit);
 		try {
 			await next();
@@ -163,7 +158,7 @@ function limitBody(
 
 	/** Reserves `bytes` until the request is over, which it may be already. */
 	async function reserve(budget: MemoryBudget, bytes: number): Promise<void> {
-		held.push(await budget.acquire(bytes, source.signal));
+		held.push(await budget.acquire(bytes, { signal: source.signal }));
 		if (over) release();
 	}
 
@@ -222,8 +217,5 @@ function limitBody(
 
 /** The answer to a body cut short here; undefined for one its client cut short. */
 function refusalOf(err: unknown): ProblemException | undefined {
-	if (err instanceof ServerBusyError) {
-		return new ProblemException(503, "server_busy", { message: err.message });
-	}
-	return err instanceof ProblemException ? err : undefined;
+	return err instanceof ProblemException ? err : busyToHttp(err);
 }

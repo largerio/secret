@@ -5,6 +5,7 @@ import { createMemory, MAX_WAIT_MS, type Memory, SMALL_BODY } from "../memory.js
 import { type BodyLimits, bodyLimitsOf, createBodyLimits } from "../middleware/bodyLimit.js";
 import { createErrorHandler } from "../middleware/errorHandler.js";
 import { countedBody, streamed } from "./bodies.js";
+import { isFree } from "./budgets.js";
 import { problemOf } from "./problems.js";
 
 const KiB = 1024;
@@ -40,15 +41,12 @@ const lengthOf = async (c: Context): Promise<Response> =>
 /** Whether every byte is free again, once the request is over. */
 async function expectAllFree(): Promise<void> {
 	await new Promise((resolve) => setImmediate(resolve));
-	const all = [memory.transfers.tryAcquire(TRANSFERS), memory.work.tryAcquire(WORK)];
-	for (const reservation of all) {
-		expect(reservation).toBeDefined();
-		reservation?.release();
-	}
+	expect(await isFree(memory.transfers, TRANSFERS)).toBe(true);
+	expect(await isFree(memory.work, WORK)).toBe(true);
 }
 
 beforeEach(() => {
-	memory = createMemory({ total: TOTAL, collect: () => {} });
+	memory = createMemory({ total: TOTAL, collect: () => {}, sockets: () => 0 });
 });
 
 afterEach(() => {
@@ -114,38 +112,40 @@ describe("a declared body", () => {
 		const res = await appOf(async (c) => {
 			expect(acquire).not.toHaveBeenCalled();
 			await c.req.arrayBuffer();
-			expect(memory.transfers.tryAcquire(TRANSFERS - 100 * KiB + 1)).toBeUndefined();
+			expect(acquire).toHaveBeenCalledExactlyOnceWith(100 * KiB, {
+				signal: expect.any(AbortSignal),
+			});
+			expect(await isFree(memory.transfers, TRANSFERS - 100 * KiB + 1)).toBe(false);
 			return c.text("ok");
 		}).request(...declared(CHUNK, 100 * KiB).request);
 
 		expect(res.status).toBe(200);
-		expect(acquire).toHaveBeenCalledExactlyOnceWith(100 * KiB, expect.any(AbortSignal));
 		await expectAllFree();
 	});
 
 	it("goes through untouched when small, with no room left at all", async () => {
-		memory.transfers.tryAcquire(TRANSFERS);
-		memory.work.tryAcquire(WORK);
+		await memory.transfers.acquire(TRANSFERS);
+		await memory.work.acquire(WORK);
 
 		const res = await appOf(lengthOf).request(...declared(NOTES, SMALL_BODY).request);
 		expect(await res.text()).toBe(String(SMALL_BODY));
 	});
 
 	it("waits for room before its first byte is read, then goes", async () => {
-		const all = memory.transfers.tryAcquire(TRANSFERS);
+		const all = await memory.transfers.acquire(TRANSFERS);
 		const { body, request } = declared(CHUNK, 100 * KiB);
 		const answered = appOf(lengthOf).request(...request);
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(body.reads()).toBe(0);
 
-		all?.release();
+		all.release();
 		expect(await (await answered).text()).toBe(String(100 * KiB));
 		await expectAllFree();
 	});
 
 	it("is refused unread after too long a wait, and holds nothing", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		const all = memory.transfers.tryAcquire(TRANSFERS);
+		const all = await memory.transfers.acquire(TRANSFERS);
 		const { body, request } = declared(NOTES, 100 * KiB);
 		const answered = appOf(lengthOf).request(...request);
 		await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
@@ -156,12 +156,12 @@ describe("a declared body", () => {
 		expect(refused.headers.get("retry-after")).toBe("5");
 		expect(await refused.json()).toEqual(BUSY);
 		expect(body.reads()).toBe(0);
-		all?.release();
+		all.release();
 		await expectAllFree();
 	});
 
 	it("leaves the queue with its client", async () => {
-		const all = memory.transfers.tryAcquire(TRANSFERS);
+		const all = await memory.transfers.acquire(TRANSFERS);
 		const client = new AbortController();
 		const body = countedBody(randomBytes(100 * KiB));
 		const waiting = vi.spyOn(memory.transfers, "acquire");
@@ -179,7 +179,7 @@ describe("a declared body", () => {
 
 		expect((await answered).status).toBe(503);
 		expect(body.reads()).toBe(0);
-		all?.release();
+		all.release();
 		await expectAllFree();
 	});
 });
@@ -242,7 +242,9 @@ describe("a body of undeclared length", () => {
 
 		const large = countedBody(new Uint8Array(SMALL_BODY + 1));
 		await appOf(lengthOf).request(...undeclared(NOTES, large.stream));
-		expect(acquire).toHaveBeenCalledExactlyOnceWith(LIMITS.note, expect.any(AbortSignal));
+		expect(acquire).toHaveBeenCalledExactlyOnceWith(LIMITS.note, {
+			signal: expect.any(AbortSignal),
+		});
 		await expectAllFree();
 	});
 
@@ -254,7 +256,7 @@ describe("a body of undeclared length", () => {
 		]) {
 			const body = countedBody(new Uint8Array(100_000));
 			await appOf(lengthOf).request(...undeclared(NOTES, body.stream, headers));
-			expect(acquire).toHaveBeenLastCalledWith(LIMITS.note, expect.any(AbortSignal));
+			expect(acquire).toHaveBeenLastCalledWith(LIMITS.note, { signal: expect.any(AbortSignal) });
 		}
 		expect(acquire).toHaveBeenCalledTimes(2);
 	});
@@ -275,7 +277,9 @@ describe("the work on a body", () => {
 		const body = countedBody(new Uint8Array(size));
 		await appOf(async (c) => {
 			const parsed = await c.req.arrayBuffer();
-			expect(acquire).toHaveBeenCalledExactlyOnceWith(copies * size, expect.any(AbortSignal));
+			expect(acquire).toHaveBeenCalledExactlyOnceWith(copies * size, {
+				signal: expect.any(AbortSignal),
+			});
 			return c.text(String(parsed.byteLength));
 		}).request(path, streamed(body.stream, { method: "POST" }));
 
@@ -293,7 +297,7 @@ describe("the work on a body", () => {
 
 	it("waits its turn before the route has the end of the body, or is refused", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		const all = memory.work.tryAcquire(WORK);
+		const all = await memory.work.acquire(WORK);
 		const read = vi.fn();
 		const body = countedBody(new Uint8Array(100 * KiB));
 		const answered = appOf(async (c) => {
@@ -309,7 +313,7 @@ describe("the work on a body", () => {
 		expect(refused.status).toBe(503);
 		expect(await refused.json()).toEqual(BUSY);
 		expect(read).not.toHaveBeenCalled();
-		all?.release();
+		all.release();
 		await expectAllFree();
 	});
 });
@@ -358,7 +362,7 @@ describe("a body cut short", () => {
 	});
 
 	it("by a route that did not wait for its turn gives it back once it comes", async () => {
-		const all = memory.transfers.tryAcquire(TRANSFERS);
+		const all = await memory.transfers.acquire(TRANSFERS);
 		const body = countedBody(new Uint8Array(100 * KiB));
 		const waiting = vi.spyOn(memory.transfers, "acquire");
 		const res = await appOf((c) => {
@@ -372,7 +376,7 @@ describe("a body cut short", () => {
 		await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
 		await new Promise((resolve) => setImmediate(resolve));
 
-		all?.release();
+		all.release();
 		await expectAllFree();
 	});
 

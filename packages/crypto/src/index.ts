@@ -45,7 +45,7 @@ export {
 	generateServerKey,
 	parseServerKey,
 	type ServerEncryption,
-	serverDecrypt,
+	serverDecryptInPlace,
 	serverEncrypt,
 	startServerEncryption,
 } from "./server.js";

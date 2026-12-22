@@ -19,6 +19,7 @@ import { assertServerKeyMatches, ServerKeyMismatchError } from "./keyGuard.js";
 import { lingerOnClose } from "./linger.js";
 import { log } from "./logger.js";
 import { loadBuiltSite, type Site, SiteError } from "./site/load.js";
+import { resetStalled } from "./stall.js";
 import { createStorageBackend } from "./storage/index.js";
 
 function fail(message: string, hint?: string): never {
@@ -89,6 +90,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
 // A refusal sent before a body was read must reach its client (the reverse
 // proxy, mostly) before the connection closes.
 lingerOnClose(server as Server);
+resetStalled(server as Server);
 
 // An unhandled rejection would otherwise terminate the process with no usable
 // log line; surface it, then let the normal shutdown path run.

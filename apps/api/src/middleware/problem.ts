@@ -2,6 +2,7 @@ import { STATUS_CODES } from "node:http";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { ServerBusyError } from "../memory.js";
 
 /**
  * Every error the API answers is a problem details object (RFC 9457,
@@ -42,6 +43,13 @@ export class ProblemException extends HTTPException {
 		super(status, options);
 		this.code = code;
 	}
+}
+
+/** The HTTP error of a request there was no room for in memory; undefined for any other. */
+export function busyToHttp(err: unknown): ProblemException | undefined {
+	return err instanceof ServerBusyError
+		? new ProblemException(503, "server_busy", { message: err.message })
+		: undefined;
 }
 
 /** The answer to an error: `extra` adds members, such as a 500's `errorId`. */

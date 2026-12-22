@@ -10,7 +10,8 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ### Security
 
-- Large uploads no longer make the container run out of memory and restart, however many come at once. The app reads its container's memory limit at startup, and only takes in the request bodies that fit: the others wait their turn, for 30 seconds at most, then get `503` with the code `server_busy` and `Retry-After`. A body is only read once its request has passed the rate limits and the write authentication. [Memory](https://github.com/largerio/secret/blob/main/docs/self-hosting.md#memory) says how to size the container.
+- Large uploads and downloads no longer make the container run out of memory and restart, however many come at once. The app reads its container's memory limit at startup, and only takes in the request bodies, and loads the notes, that fit: the others wait their turn, for 30 seconds at most, then get `503` with the code `server_busy` and `Retry-After`. A body is only read once its request has passed the rate limits and the write authentication, and a read refused this way isn't spent. [Memory](https://github.com/largerio/secret/blob/main/docs/self-hosting.md#memory) says how to size the container.
+- A client that takes nothing of its answer for 5 minutes has its connection closed, where it could keep a note in memory for as long as it liked.
 
 ### Added
 
@@ -20,6 +21,7 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 - A note sent in one request is limited to two chunks plus 1 MiB: 9 MiB by default, down from 101 MiB. The web app, the SDK and the command line already send larger notes in an upload session, chunk by chunk.
 - The server encrypts each chunk as it arrives, in a single buffer, where it made several copies of it first: an upload costs it less memory, and about 10% less CPU time.
+- The server decrypts its own layer in place, and writes the JSON of a format 0 note as it sends it: reading a note takes its size in memory, or its longest chunk's, where it took several times that.
 
 ### Fixed
 

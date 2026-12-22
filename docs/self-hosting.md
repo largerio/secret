@@ -277,15 +277,20 @@ lifecycle rule from [S3 bucket settings](#s3-bucket-settings).
 ### Memory
 
 The app reads its container's memory limit at startup, or the machine's
-memory when there is none, and never holds more large uploads at once than
-fit in it. The others wait their turn, for 30 seconds at most, then get `503`
-with the code `server_busy`. Notes under 64 KB never wait.
+memory when there is none, and never holds more large uploads and downloads
+at once than fit in it. The others wait their turn, for 30 seconds at most,
+then get `503` with the code `server_busy`, and a note refused this way keeps
+its reads. Notes under 64 KB never wait.
 
 256 MB (`mem_limit: 256m` in compose) is enough for a small team: about 15
-uploads can send a 4 MB chunk at the very same time. With 512 MB, about 40
-can, and past 1 GB more memory changes nothing. Count the uploads that run
-at once, not the size of the files, which only go up a chunk at a time. A
-larger `CHUNK_SIZE` takes more room for each.
+large files can go up or down at the very same time. With 512 MB, about 35
+can, and past 1 GB more memory changes nothing. Count the transfers that run
+at once, not the size of the files, which only go through a chunk at a time:
+a larger `CHUNK_SIZE` takes more room for each.
+
+Slow downloads take more room than the others, since the system also keeps
+what a connection hasn't received yet, up to 4 MB each. One that receives
+nothing at all for 5 minutes is cut off.
 
 ---
 
@@ -1270,7 +1275,7 @@ Raise the proxy's request body limit (`client_max_body_size` in Nginx) to at
 least two chunks (`CHUNK_SIZE`) plus 1 MB, 9 MB by default: see
 [Reverse proxy & HTTPS](#reverse-proxy--https).
 
-### Uploads get `503` with `server_busy`
+### Uploads or downloads get `503` with `server_busy`
 
-More large uploads came at once than the container has memory for. Raise its
-limit: see [Memory](#memory).
+More large files went up or down at once than the container has memory for.
+Raise its limit: see [Memory](#memory).

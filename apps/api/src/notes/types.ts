@@ -111,10 +111,15 @@ export interface NoteMeta<Opening extends NoteOpening = NoteOpening> {
 	readonly opening: Opening;
 }
 
+/** A note sent whole, as it is served. */
 export interface NoteRead<Opening extends NoteOpening = NoteOpening> {
 	readonly meta: NoteMeta<Opening>;
-	/** The client's ciphertext, the server's layer removed. */
-	readonly ciphertext: Buffer;
+	/**
+	 * The client's ciphertext, the server's layer removed, in one chunk. Its
+	 * memory is given back once it is read to the end, or cancelled.
+	 */
+	readonly chunks: ReadableStream<Uint8Array>;
+	readonly byteLength: number;
 }
 
 /**
@@ -124,7 +129,10 @@ export interface NoteRead<Opening extends NoteOpening = NoteOpening> {
 export interface NoteStream<Opening extends ChunkedOpening = ChunkedOpening> {
 	readonly meta: NoteMeta<Opening>;
 	readonly chunkCount: number;
-	/** The client's chunks, in order, the server's layer removed. */
+	/**
+	 * The client's chunks, in order, the server's layer removed. Their memory is
+	 * given back as they are read, and once the stream has ended or is cancelled.
+	 */
 	readonly chunks: ReadableStream<Uint8Array>;
 	/**
 	 * Their length in all, when it is known before they are read: a note sent

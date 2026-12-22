@@ -4,10 +4,18 @@ const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12;
 const AUTH_TAG_LENGTH = 16;
 
-// Data is encrypted this much at a time into the one buffer made for it. Node
-// allocates what each step returns: whole, a file would leave as much memory
-// again for the garbage collector to free, which it does late.
+// Data is encrypted and decrypted this much at a time, in one buffer: Node
+// allocates what each step returns, and whole, a file would take twice its size.
 const PIECE_LENGTH = 64 * 1024;
+
+/**
+ * Frees what a step returned, once it is copied: Node made it for that step
+ * alone. Left to the garbage collector, which comes late, the steps of a file
+ * would pile up to its size.
+ */
+function free(step: Buffer<ArrayBuffer>): void {
+	step.buffer.transfer(0);
+}
 
 /** An encryption whose data comes piece by piece. */
 export interface ServerEncryption {
@@ -60,7 +68,9 @@ export function startServerEncryption(
 		iv,
 		add(data) {
 			for (let at = 0; at < data.length; at += PIECE_LENGTH) {
-				append(cipher.update(data.subarray(at, at + PIECE_LENGTH)));
+				const step = cipher.update(data.subarray(at, at + PIECE_LENGTH));
+				append(step);
+				free(step);
 			}
 		},
 		finish() {
@@ -81,23 +91,34 @@ export function serverEncrypt(
 	return { encrypted: encryption.finish(), iv: encryption.iv };
 }
 
-export function serverDecrypt(
+/**
+ * Decrypts where the data is: the result is a view of `encrypted`, which is
+ * overwritten, even when it turns out not to be authentic and this throws.
+ */
+export function serverDecryptInPlace(
 	encrypted: Buffer,
 	iv: Buffer,
 	serverKey: Buffer,
 	aad?: Uint8Array,
 ): Buffer {
-	if (encrypted.length < AUTH_TAG_LENGTH) {
+	const length = encrypted.length - AUTH_TAG_LENGTH;
+	if (length < 0) {
 		throw new Error("Invalid encrypted data: too short for auth tag");
 	}
-	const authTag = encrypted.subarray(encrypted.length - AUTH_TAG_LENGTH);
-	const ciphertext = encrypted.subarray(0, encrypted.length - AUTH_TAG_LENGTH);
+	const data = encrypted.subarray(0, length);
 	const decipher = createDecipheriv(ALGORITHM, serverKey, iv);
 	if (aad) {
 		decipher.setAAD(aad);
 	}
-	decipher.setAuthTag(authTag);
-	return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+	decipher.setAuthTag(encrypted.subarray(length));
+	for (let at = 0; at < length; at += PIECE_LENGTH) {
+		const step = decipher.update(data.subarray(at, at + PIECE_LENGTH));
+		data.set(step, at);
+		free(step);
+	}
+	// Nothing is left to decrypt: this checks the tag.
+	decipher.final();
+	return data;
 }
 
 export function parseServerKey(base64Key: string): Buffer {

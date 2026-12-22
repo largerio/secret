@@ -19,9 +19,9 @@
 #                  routes by Docker's health status drops an unhealthy
 #                  container, and a slow storage would take the site down.
 #   mem_limit      The app reads this limit at startup, and makes large uploads
-#                  wait their turn rather than go past it, whatever the size of
-#                  the files. More memory lets more of them through at once:
-#                  see docs/self-hosting.md#memory.
+#                  and downloads wait their turn rather than go past it,
+#                  whatever the size of the files. More memory lets more of
+#                  them through at once: see docs/self-hosting.md#memory.
 #   logging        The json-file driver is unbounded by default and will fill
 #                  the disk given enough months.
 #
