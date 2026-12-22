@@ -1,7 +1,6 @@
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { CAP_CHALLENGE_EXPIRES_MS, CAP_CHALLENGE_SIZE } from "@largerio/secret-shared";
 import { INSTANCE_LIMITS } from "@largerio/secret-shared/site";
-import { Scalar } from "@scalar/hono-api-reference";
 import { Hono, type MiddlewareHandler } from "hono";
 import { type BuildInfo, UNKNOWN_BUILD } from "./buildInfo.js";
 import { type AppConfig, pageConfigOf } from "./config.js";
@@ -29,17 +28,15 @@ import {
 	type RateLimitResult,
 } from "./middleware/rateLimit.js";
 import { createRequestId, createRequestLogger } from "./middleware/requestContext.js";
-import {
-	createCors,
-	createDocsSecurityHeaders,
-	createSecurityHeaders,
-} from "./middleware/security.js";
+import { createCors, createSecurityHeaders } from "./middleware/security.js";
 import { createNotesService } from "./notes/service.js";
 import { createCapRoutes } from "./routes/cap.js";
 import { createCrawlerRoutes } from "./routes/crawlers.js";
 import { createDescription } from "./routes/description.js";
 import { noteErrorToHttp } from "./routes/notes/errorStatus.js";
 import { createNotesRoutes } from "./routes/notes/index.js";
+import { renderReference } from "./routes/reference.js";
+import { HTML_CONTENT_TYPE } from "./site/files.js";
 import type { Site } from "./site/load.js";
 import { createSiteRoutes } from "./site/routes.js";
 import type { StorageBackend } from "./storage/index.js";
@@ -82,6 +79,9 @@ export interface CreatedApp {
 const HEALTH_PATHS = ["/api/health", "/api/health/live", "/api/health/ready"];
 
 const METRICS_PATH = "/api/metrics";
+
+/** Where the versioned API lives (PROTOCOL.md, "Conventions"). */
+const API_PATH = "/api/v1";
 
 /**
  * Assemble the Hono application: middleware, body limits, rate limiting, auth,
@@ -135,8 +135,7 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	);
 	app.use("*", createRequestMetrics(metrics));
 
-	app.use("/api/v1/docs", createDocsSecurityHeaders());
-	const apiSecurityHeaders = createSecurityHeaders({ skipPaths: ["/api/v1/docs"] });
+	const apiSecurityHeaders = createSecurityHeaders();
 	app.use("*", siteRoutes ? siteRoutes.securityHeaders(apiSecurityHeaders) : apiSecurityHeaders);
 	app.use("*", createCors([new URL(config.appUrl).origin]));
 
@@ -291,32 +290,27 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const limits = Object.fromEntries(INSTANCE_LIMITS.map((limit) => [limit, pageConfig[limit]]));
 	v1.get("/config", (c) => c.json(limits));
 
-	v1.get(
-		"/openapi.json",
-		createDescription(() =>
+	const openapi = () =>
+		JSON.stringify(
 			v1.getOpenAPI31Document({
 				openapi: "3.1.0",
 				info: {
 					title: "Secret API",
 					version: build.version,
 					description:
-						"Zero-knowledge encrypted note and file sharing API. Data is encrypted client-side before transmission; the server never sees plaintext.",
+						"Zero-knowledge encrypted note and file sharing API. Data is encrypted client-side before transmission; the server never sees plaintext. Creating or deleting a note takes an API key or a proof of work (PROTOCOL.md, Authentication).",
 				},
+				// Without it, the tools that load this call /notes at the site's root.
+				servers: [{ url: API_PATH }],
 			}),
-		),
-	);
-
+		);
+	v1.get("/openapi.json", createDescription("application/json", openapi));
 	v1.get(
 		"/docs",
-		Scalar({
-			url: "/api/v1/openapi.json",
-			theme: "kepler",
-			_integration: "hono",
-			telemetry: false,
-		}),
+		createDescription(HTML_CONTENT_TYPE, () => renderReference(JSON.parse(openapi()), API_PATH)),
 	);
 
-	app.route("/api/v1", v1);
+	app.route(API_PATH, v1);
 
 	// On paths of its own, the 404 aside: a route that matched every path would
 	// be the pattern every request is logged and counted under (matchedRoute).

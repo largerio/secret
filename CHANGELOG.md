@@ -8,9 +8,14 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ## [Unreleased]
 
+### Security
+
+- The API's reference (`/api/v1/docs`) is a page the instance writes itself, with no script, under the same policy as the rest of the API. It loaded its viewer from cdn.jsdelivr.net, in whatever version was the latest, and that code ran on the origin notes are read on. The page no longer has a console to send requests from: an API client can load `/api/v1/openapi.json` instead.
+
 ### Fixed
 
 - With a storage quota, a note there is no room for is refused at its first chunk in most cases, and the page says so at once. It was refused halfway, after a minute of new attempts, and what it had sent took the room that was left for up to an hour. A chunk sent again no longer counts twice.
+- `/api/v1/openapi.json` says where the API lives (`/api/v1`). Tools that load it called `/notes`, which doesn't exist.
 
 ## [1.9.0] - 2026-12-22
 

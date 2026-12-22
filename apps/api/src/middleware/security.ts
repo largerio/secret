@@ -41,13 +41,9 @@ function securityHeaders(
 	});
 }
 
-export interface SecurityHeadersOptions {
-	readonly skipPaths?: ReadonlyArray<string>;
-}
-
 /** The API's answers. */
-export function createSecurityHeaders(options: SecurityHeadersOptions = {}): MiddlewareHandler {
-	const strict = securityHeaders(
+export function createSecurityHeaders(): MiddlewareHandler {
+	return securityHeaders(
 		{
 			defaultSrc: ["'none'"],
 			scriptSrc: ["'self'", "'wasm-unsafe-eval'"],
@@ -64,17 +60,6 @@ export function createSecurityHeaders(options: SecurityHeadersOptions = {}): Mid
 		},
 		"same-origin",
 	);
-
-	const skip = new Set(options.skipPaths ?? []);
-	if (skip.size === 0) return strict;
-
-	return async (c, next) => {
-		if (skip.has(c.req.path)) {
-			await next();
-			return;
-		}
-		return strict(c, next);
-	};
 }
 
 /**
@@ -114,22 +99,6 @@ export function createSiteSecurityHeaders(
 		},
 		resourcePolicy,
 	);
-}
-
-// Scalar renders inline scripts/styles and loads the runtime from jsdelivr, so
-// the API-wide strict CSP would break it. This middleware sets a CSP narrow
-// enough to still mitigate injection but permissive enough for the docs page.
-export function createDocsSecurityHeaders(): MiddlewareHandler {
-	return async (c, next) => {
-		c.header(
-			"Content-Security-Policy",
-			"default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net https://api.scalar.com; img-src 'self' data: https://cdn.jsdelivr.net; font-src *; frame-ancestors 'none'",
-		);
-		c.header("Referrer-Policy", "no-referrer");
-		c.header("X-Content-Type-Options", "nosniff");
-		c.header("X-Frame-Options", "DENY");
-		await next();
-	};
 }
 
 export function createCors(allowedOrigins: ReadonlyArray<string>): MiddlewareHandler {
