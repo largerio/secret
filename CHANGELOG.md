@@ -12,6 +12,7 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 - Large uploads and downloads no longer make the container run out of memory and restart, however many come at once. The app reads its container's memory limit at startup, and only takes in the request bodies, and loads the notes, that fit: the others wait their turn, for 30 seconds at most, then get `503` with the code `server_busy` and `Retry-After`. A body is only read once its request has passed the rate limits and the write authentication. Nothing is spent by a request refused this way, neither the read of a note nor the proof of work of a write: the same request can be sent again. Downloads, however slow, always leave room for a chunk to go up. [Memory](https://github.com/largerio/secret/blob/main/docs/self-hosting.md#memory) says how to size the container.
 - A client that takes nothing of its answer for 5 minutes has its connection closed, where it could keep a note in memory for as long as it liked.
+- The app takes a limited number of connections at a time, about 1,000 in a container of 256 MB and 2,400 in one of 512 MB, and serves the requests of each in turn. When answers that clients leave unread fill its memory, any other request waits its turn as large files do, except the health probes.
 
 ### Added
 

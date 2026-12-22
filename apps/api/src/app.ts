@@ -1,4 +1,3 @@
-import { totalmem } from "node:os";
 import { OpenAPIHono } from "@hono/zod-openapi";
 import { CAP_CHALLENGE_EXPIRES_MS, CAP_CHALLENGE_SIZE } from "@largerio/secret-shared";
 import { INSTANCE_LIMITS } from "@largerio/secret-shared/site";
@@ -10,7 +9,7 @@ import { type AppConfig, pageConfigOf } from "./config.js";
 import type { AppDatabase } from "./db/index.js";
 import { createHealthCheck, createReadiness } from "./health.js";
 import { type Logger, log } from "./logger.js";
-import { createMemory, type Memory, memoryTotal, SMALL_BODY } from "./memory.js";
+import { availableMemory, createMemory, type Memory, SMALL_BODY } from "./memory.js";
 import {
 	type AppMetrics,
 	createMetrics,
@@ -21,6 +20,7 @@ import { createWriteAuth } from "./middleware/auth.js";
 import { bodyLimitsOf, createBodyLimits } from "./middleware/bodyLimit.js";
 import { createCloseAfterError } from "./middleware/connection.js";
 import { createErrorHandler } from "./middleware/errorHandler.js";
+import { createMemoryGuard } from "./middleware/memoryGuard.js";
 import { busyToHttp, problem } from "./middleware/problem.js";
 import {
 	classifyNotesPath,
@@ -99,7 +99,7 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const memory =
 		deps.memory ??
 		createMemory({
-			total: memoryTotal({ constrained: process.constrainedMemory(), physical: totalmem() }),
+			total: availableMemory(),
 			// A chunk, or a note of its size with the form that carries it.
 			kept: bodyLimits.chunk + SMALL_BODY,
 		});
@@ -143,6 +143,8 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 
 	// Around the limits and the auth below, which answer before reading a body.
 	app.use("*", createCloseAfterError());
+
+	app.use("*", createMemoryGuard(memory, [...HEALTH_PATHS, METRICS_PATH]));
 
 	app.use("*", createBodyLimits(bodyLimits, memory));
 

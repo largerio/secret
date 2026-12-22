@@ -201,6 +201,41 @@ describe("createApp — health probes", () => {
 	});
 });
 
+describe("createApp — memory full of answers left unread", () => {
+	it("keeps every request waiting but the probes and the scrapes, before their limits", async () => {
+		let full = true;
+		const { transfers, work } = createMemory({ total: 1024 });
+		const { app } = createApp({
+			db,
+			serverKey: TEST_SERVER_KEY,
+			storage: new LocalStorage(TEST_FILES_PATH),
+			config: buildConfig({ metricsToken: "token" }),
+			memory: { transfers, work, full: () => full },
+		});
+		for (const path of ["/api/health", "/api/health/live", "/api/health/ready"]) {
+			expect((await app.request(path)).status).toBe(200);
+		}
+		const scrape = { headers: { Authorization: "Bearer token" } };
+		expect((await app.request("/api/metrics", scrape)).status).toBe(200);
+
+		const answered = vi.fn();
+		const ask = async (path: string, init?: RequestInit) => {
+			const { status } = await app.request(path, init);
+			answered();
+			return status;
+		};
+		const waiting = [
+			ask("/api/v1/config"),
+			ask("/api/v1/notes", { method: "POST", headers: { "Content-Length": "1000000000" } }),
+		];
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(answered).not.toHaveBeenCalled();
+
+		full = false;
+		expect(await Promise.all(waiting)).toEqual([200, 413]);
+	});
+});
+
 describe("createApp — unversioned routes", () => {
 	it("serves robots.txt referencing the configured appUrl", async () => {
 		const res = await makeApp().request("/robots.txt");

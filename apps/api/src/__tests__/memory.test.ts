@@ -395,6 +395,35 @@ describe("bytes given back", () => {
 	});
 });
 
+describe("a memory", () => {
+	it("is full once what is held and what the kernel holds pass it by an eighth", async () => {
+		let sockets = 36 * MiB;
+		const { full, transfers } = testMemory({ sockets: () => sockets });
+		expect(full()).toBe(false);
+		sockets += 1;
+		expect(full()).toBe(true);
+
+		sockets = 0;
+		const held = await transfers.acquire(24 * MiB);
+		sockets = 12 * MiB;
+		expect(full()).toBe(false);
+		sockets += 1;
+		expect(full()).toBe(true);
+		held.release();
+		expect(full()).toBe(false);
+	});
+
+	it("is not filled by one body, however large", async () => {
+		let sockets = 0;
+		const { full, transfers } = testMemory({ sockets: () => sockets });
+		await transfers.acquire(100 * MiB);
+		sockets = 4 * MiB;
+		expect(full()).toBe(false);
+		sockets += 1;
+		expect(full()).toBe(true);
+	});
+});
+
 describe("memoryTotal", () => {
 	const GiB = 1024 * MiB;
 

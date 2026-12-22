@@ -781,7 +781,7 @@ know falls back on the status.
 | `internal_error` | 500 | A server error |
 | `note_corrupted` | 500 | A note the server can't open |
 | `upload_corrupted` | 500 | An upload session the server can't read |
-| `server_busy` | 503 | A request body, or a note to serve, that the instance had no room for in memory, after a wait. Nothing was stored or spent, [proof of work](#proof-of-work) included: the same request can be sent again |
+| `server_busy` | 503 | The instance had no room in memory, after a wait: for the request's body, for the note to serve, or for any request at all while many answers are left unread. Nothing was stored or spent, [proof of work](#proof-of-work) included: the same request can be sent again |
 | `storage_quota_exceeded` | 507 | The instance's storage quota is full |
 
 A `429` carries `Retry-After`, in seconds, and so does a `server_busy`.

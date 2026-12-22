@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { totalmem } from "node:os";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
@@ -79,6 +80,12 @@ export interface Memory {
 	 * holds this waits for no client.
 	 */
 	readonly work: MemoryBudget;
+	/**
+	 * Whether to keep any other request waiting. Most answers reserve nothing: a
+	 * page, a file of the site, a short note. Left unread, by the hundred, they
+	 * pile up in the kernel all the same.
+	 */
+	full(): boolean;
 }
 
 /** There was no room in time. Nothing was reserved. */
@@ -111,6 +118,11 @@ export function memoryTotal(limits: {
 	const usable = constrained > 0 ? Math.min(constrained, physical) : physical;
 	const half = Math.floor((usable - PROCESS_MEMORY) / 2);
 	return Math.min(MAX_TOTAL, Math.max(MIN_TOTAL, half));
+}
+
+/** The bytes bodies may take in this process (memoryTotal). */
+export function availableMemory(): number {
+	return memoryTotal({ constrained: process.constrainedMemory(), physical: totalmem() });
 }
 
 /**
@@ -317,5 +329,8 @@ export function createMemory(options: {
 	return {
 		transfers: budget(transfers, Math.min(kept, transfers / 2), sockets),
 		work: budget(work, 0, () => 0),
+		// An eighth past the budgets, which slow clients may take them to. A body
+		// larger than its budget, served alone, counts for no more than all of them.
+		full: () => Math.min(held, total) + sockets() > total + total / 8,
 	};
 }

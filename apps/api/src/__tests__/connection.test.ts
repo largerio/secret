@@ -11,6 +11,7 @@ import { encodeEnvelope } from "@largerio/secret-shared";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createServerInTurn } from "../connections.js";
 import { type AppDatabase, createDatabase } from "../db/index.js";
 import { notes as notesTable } from "../db/schema.js";
 import {
@@ -61,7 +62,11 @@ const currentBudget = (name: "transfers" | "work"): MemoryBudget => ({
 	acquire: (...asked) => memory[name].acquire(...asked),
 	tryAcquire: (bytes) => memory[name].tryAcquire(bytes),
 });
-const appMemory: Memory = { transfers: currentBudget("transfers"), work: currentBudget("work") };
+const appMemory: Memory = {
+	transfers: currentBudget("transfers"),
+	work: currentBudget("work"),
+	full: () => memory.full(),
+};
 
 let sqlite: ReturnType<typeof createDatabase>["sqlite"];
 let db: AppDatabase;
@@ -445,7 +450,10 @@ describe("createCloseAfterError", () => {
 /** A server of its own on a free port, as the instance starts one. */
 function listen(fetch: (request: Request) => Response | Promise<Response>): Promise<ServerType> {
 	return new Promise((resolve) => {
-		const started = serve({ fetch, hostname: "127.0.0.1", port: 0 }, () => resolve(started));
+		const started = serve(
+			{ fetch, hostname: "127.0.0.1", port: 0, createServer: createServerInTurn },
+			() => resolve(started),
+		);
 	});
 }
 

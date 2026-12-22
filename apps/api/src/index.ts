@@ -12,12 +12,14 @@ import {
 	describeRateLimitScope,
 	parseConfig,
 } from "./config.js";
+import { createServerInTurn, limitConnections } from "./connections.js";
 import { createDatabase } from "./db/index.js";
 import { DatabaseVersionError, MigrationError } from "./db/migrations.js";
 import { startInstance } from "./instance.js";
 import { assertServerKeyMatches, ServerKeyMismatchError } from "./keyGuard.js";
 import { lingerOnClose } from "./linger.js";
 import { log } from "./logger.js";
+import { availableMemory } from "./memory.js";
 import { loadBuiltSite, type Site, SiteError } from "./site/load.js";
 import { resetStalled } from "./stall.js";
 import { createStorageBackend } from "./storage/index.js";
@@ -86,11 +88,17 @@ const { app, rateLimiters, drain, storage, stopJobs } = startInstance({
 	site,
 });
 
-const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port });
+const server = serve({
+	fetch: app.fetch,
+	hostname: config.host,
+	port: config.port,
+	createServer: createServerInTurn,
+}) as Server;
+limitConnections(server, availableMemory());
 // A refusal sent before a body was read must reach its client (the reverse
 // proxy, mostly) before the connection closes.
-lingerOnClose(server as Server);
-resetStalled(server as Server);
+lingerOnClose(server);
+resetStalled(server);
 
 // An unhandled rejection would otherwise terminate the process with no usable
 // log line; surface it, then let the normal shutdown path run.

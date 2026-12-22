@@ -104,8 +104,12 @@ Schema change: edit `apps/api/src/db/schema.ts`, run `pnpm db:generate` in
   once its client has taken the bytes (`notes/stream.ts`,
   `routes/notes/delivery.ts`); it never takes the last of the room, a chunk
   that uploads always have. A buffer goes to a connection piece by piece
-  (`pieces.ts`), towards a client or S3: handed whole, it is copied whole. A
-  client that takes nothing any more is cut off (`stall.ts`).
+  (`pieces.ts`), towards a client or S3: handed whole, it is copied whole.
+- Connections (`index.ts` applies these to the server): their number is
+  bounded, and the requests of each are served in turn (`connections.ts`); a
+  client that takes nothing any more is cut off (`stall.ts`); an early refusal
+  reaches its client (`linger.ts`). While answers left unread fill the memory,
+  every request but the probes waits (`middleware/memoryGuard.ts`).
 - `src/site/`: serves `apps/web/build/` from memory. `load.ts` refuses to
   start on a bad build (one without exactly one file of messages per
   language but English, among others), or an `en.json` missing a message the
