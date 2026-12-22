@@ -73,6 +73,11 @@ describe("checkFailure", () => {
 		expect(checkFailure(new SecretApiError("Too many requests", 429))).toBe("rate_limited");
 	});
 
+	it("tells a busy instance from an outage", () => {
+		const busy = new SecretApiError("Server busy", 503, { code: "server_busy" });
+		expect(checkFailure(busy)).toBe("server_busy");
+	});
+
 	it("never calls an outage a missing note", () => {
 		// "Note not found" during an outage told readers their secret was gone.
 		expect(checkFailure(new SecretNetworkError("Network request failed"))).toBe("unavailable");

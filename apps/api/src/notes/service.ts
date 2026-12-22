@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { SECRETSTREAM_ABYTES } from "@largerio/secret-crypto/client";
 import {
 	MAX_INLINE_ENCRYPTED_SIZE,
 	MAX_MESSAGE_LENGTH,
@@ -7,6 +8,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { AppDatabase } from "../db/index.js";
 import { notes } from "../db/schema.js";
+import type { MemoryBudget, Reservation } from "../memory.js";
 import type { AppMetrics, NoteType } from "../metrics.js";
 import {
 	cancelDeletion,
@@ -34,12 +36,14 @@ import {
 	type PlacementKind,
 	placementOf,
 	removeNote,
+	servedAtOnce,
 	settlePasswordAttempt,
 	singleShotPlacement,
 	spendRead,
+	storedSize,
 	takePasswordAttempt,
 } from "./rows.js";
-import { createServerLayer } from "./serverLayer.js";
+import { createServerLayer, SEALED_CHUNK_OVERHEAD } from "./serverLayer.js";
 import { chunkStream, oneChunkStream } from "./stream.js";
 import type {
 	ChunkedFormat0Opening,
@@ -79,6 +83,8 @@ export interface NotesServiceDeps {
 	readonly storage: StorageBackend;
 	readonly metrics: AppMetrics;
 	readonly limits: NotesLimits;
+	/** The memory ciphertexts take on their way to their readers (memory.ts). */
+	readonly transfers: MemoryBudget;
 }
 
 /**
@@ -94,10 +100,14 @@ export interface NotesService extends Uploads {
 	/**
 	 * Spends a read on a format 0 single-shot note. A format 1 note is refused
 	 * before anything is spent: it is read with its proofs.
+	 *
+	 * This read and the next two wait for memory to serve the note from, until
+	 * `signal` aborts at most. Refused for lack of it (ServerBusyError), they
+	 * have loaded and spent nothing; once served, a note never runs out of it.
 	 */
-	read(id: string): Promise<NoteRead<Format0Opening>>;
+	read(id: string, signal?: AbortSignal): Promise<NoteRead<Format0Opening>>;
 	/** Spends a read on a format 0 chunked note, once its first chunk is loaded. */
-	stream(id: string): Promise<NoteStream<ChunkedFormat0Opening>>;
+	stream(id: string, signal?: AbortSignal): Promise<NoteStream<ChunkedFormat0Opening>>;
 	/**
 	 * Spends a read on a format 1 note, once the reader's proofs match its
 	 * verifiers (PROTOCOL.md), and serves its messages: a note sent whole as its
@@ -105,13 +115,18 @@ export interface NotesService extends Uploads {
 	 * loaded before: a wrong password counts a failed attempt instead, and the
 	 * last one the note takes deletes it.
 	 */
-	readWithProofs(id: string, proofs: ReadProofs): Promise<NoteStream<Format1Opening>>;
+	readWithProofs(
+		id: string,
+		proofs: ReadProofs,
+		signal?: AbortSignal,
+	): Promise<NoteStream<Format1Opening>>;
 	delete(id: string, deleteToken: string): Promise<void>;
 }
 
 export function createNotesService(deps: NotesServiceDeps): NotesService {
-	const { db, storage, metrics, limits } = deps;
+	const { db, storage, metrics, limits, transfers } = deps;
 	const serverLayer = createServerLayer(deps.serverKey);
+	const longestChunk = limits.chunkSize + SECRETSTREAM_ABYTES + SEALED_CHUNK_OVERHEAD;
 
 	/**
 	 * Purge in the background: a reader does not wait on the storage, which a
@@ -251,12 +266,34 @@ export function createNotesService(deps: NotesServiceDeps): NotesService {
 	}
 
 	/**
+	 * Serves a note in the memory reserved for it, which is the served stream's
+	 * to give back, or given back here if the read is refused.
+	 */
+	async function inItsPlace<Served>(
+		note: NoteRow,
+		signal: AbortSignal | undefined,
+		serve: (place: Reservation) => Promise<Served>,
+	): Promise<Served> {
+		const place = await transfers.acquire(servedAtOnce(note, longestChunk), {
+			signal,
+			sent: storedSize(note),
+		});
+		try {
+			return await serve(place);
+		} catch (err) {
+			place.release();
+			throw err;
+		}
+	}
+
+	/**
 	 * Serves a single-shot note whose row passed every check of its read: its
 	 * ciphertext is loaded and opened, and only then is its read spent.
 	 */
 	async function serveSingleShot<Opening extends NoteOpening>(
 		note: NoteRow,
 		opening: Opening,
+		place: Reservation,
 	): Promise<NoteRead<Opening>> {
 		const { id, filePath } = note;
 		const sealed =
@@ -274,7 +311,11 @@ export function createNotesService(deps: NotesServiceDeps): NotesService {
 		purgeLater(purge);
 		metrics.noteRead(METRIC_TYPE[placementOf(note)], burned);
 
-		return { meta: metaOf(note, opening), ciphertext };
+		return {
+			meta: metaOf(note, opening),
+			chunks: oneChunkStream(ciphertext, place),
+			byteLength: ciphertext.byteLength,
+		};
 	}
 
 	/**
@@ -286,6 +327,7 @@ export function createNotesService(deps: NotesServiceDeps): NotesService {
 	async function serveChunked<Opening extends ChunkedOpening>(
 		note: NoteRow & { readonly chunkCount: number },
 		opening: Opening,
+		place: Reservation,
 	): Promise<NoteStream<Opening>> {
 		const { id, chunkCount } = note;
 		const storedHead = await loadStored(() => storage.readChunk(id, 0));
@@ -305,6 +347,8 @@ export function createNotesService(deps: NotesServiceDeps): NotesService {
 			chunks: chunkStream({
 				count: chunkCount,
 				first: head,
+				place,
+				sparePlace: () => transfers.tryAcquire(servedAtOnce(note, longestChunk)),
 				load: async (index) => serverLayer.openChunk(id, await storage.readChunk(id, index)),
 				// The read is spent: the purge runs whatever becomes of the stream.
 				onEnd: async () => {
@@ -439,15 +483,15 @@ export function createNotesService(deps: NotesServiceDeps): NotesService {
 			};
 		},
 
-		async read(id) {
+		async read(id, signal) {
 			const note = format0Note(id);
 			if (isChunked(note)) {
 				throw new NoteError("note_is_chunked");
 			}
-			return serveSingleShot(note, openingOf(note));
+			return inItsPlace(note, signal, (place) => serveSingleShot(note, openingOf(note), place));
 		},
 
-		async stream(id) {
+		async stream(id, signal) {
 			const note = format0Note(id);
 			if (!isChunked(note)) {
 				throw new NoteError("note_is_single_shot");
@@ -458,10 +502,10 @@ export function createNotesService(deps: NotesServiceDeps): NotesService {
 			if (opening === undefined) {
 				throw new NoteError("note_corrupted");
 			}
-			return serveChunked(note, opening);
+			return inItsPlace(note, signal, (place) => serveChunked(note, opening, place));
 		},
 
-		async readWithProofs(id, proofs) {
+		async readWithProofs(id, proofs, signal) {
 			const note = readableNote(id);
 			if (!isFormat1(note)) {
 				throw new NoteError("note_format_mismatch");
@@ -472,18 +516,15 @@ export function createNotesService(deps: NotesServiceDeps): NotesService {
 			}
 			checkProofs(note, reading, proofs);
 
-			if (isChunked(note)) {
-				return serveChunked(note, reading.opening);
-			}
-			// Sent whole, it is one message, served framed as a session's are: a
-			// reader reads a note the same way, however it went up.
-			const { meta, ciphertext } = await serveSingleShot(note, reading.opening);
-			return {
-				meta,
-				chunkCount: 1,
-				chunks: oneChunkStream(ciphertext),
-				byteLength: ciphertext.byteLength,
-			};
+			const { opening } = reading;
+			return inItsPlace(note, signal, async (place) => {
+				if (isChunked(note)) {
+					return serveChunked(note, opening, place);
+				}
+				// Sent whole, it is one message, served framed as a session's are: a
+				// reader reads a note the same way, however it went up.
+				return { ...(await serveSingleShot(note, opening, place)), chunkCount: 1 };
+			});
 		},
 
 		async delete(id, deleteToken) {

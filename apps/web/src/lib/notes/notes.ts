@@ -2,6 +2,7 @@ import type { CreateNoteResult, NoteInfo, ProgressInfo } from "@largerio/secret-
 import {
 	type Answer,
 	type CreateOptions,
+	type Pause,
 	type ReadResult,
 	type Request,
 	receivedError,
@@ -17,8 +18,8 @@ type Asked = WithoutCall<Request>;
 /** What a call hears of while it runs. */
 interface Listeners {
 	readonly onProgress?: ((info: ProgressInfo) => void) | undefined;
-	/** The upload was interrupted, and waits to go on: until its next progress. */
-	readonly onRetry?: (() => void) | undefined;
+	/** The call waits to send a request again: until its next progress. */
+	readonly onRetry?: ((reason: Pause) => void) | undefined;
 }
 
 interface Pending extends Listeners {
@@ -44,7 +45,7 @@ function deliver(answer: Answer): void {
 		return;
 	}
 	if (answer.kind === "retry") {
-		call.onRetry?.();
+		call.onRetry?.(answer.reason);
 		return;
 	}
 	pending.delete(answer.call);
@@ -155,8 +156,7 @@ export async function readNote(
 	options: {
 		readonly password?: string;
 		readonly chunked?: boolean;
-		readonly onProgress?: (info: ProgressInfo) => void;
-	} = {},
+	} & Listeners = {},
 ): Promise<OpenedNote> {
 	const readId = randomId();
 	const release = await holdLock(`${LOCK_PREFIX}${readId}`);
@@ -175,7 +175,7 @@ export async function readNote(
 				...(options.password ? { password: options.password } : {}),
 				...(options.chunked !== undefined ? { chunked: options.chunked } : {}),
 			},
-			{ onProgress: options.onProgress },
+			{ onProgress: options.onProgress, onRetry: options.onRetry },
 		);
 		return { ...note, close };
 	} catch (err) {

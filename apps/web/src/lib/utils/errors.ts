@@ -18,6 +18,8 @@ function messageKey(error: unknown): MessageKey {
 	// The instance still waits for the rest of a chunk: the connection was lost
 	// while it was sent, and sending it again was no use.
 	if (error.code === "chunk_in_flight") return "error_network";
+	// It had no room for the request, however long the page waited its turn.
+	if (error.code === "server_busy") return "error_server_busy";
 	switch (error.status) {
 		case 0:
 			return "error_network";

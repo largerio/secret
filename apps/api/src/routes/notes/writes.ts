@@ -16,6 +16,21 @@ import {
 import { createdBody } from "./responses.js";
 
 /**
+ * Reads a multipart body for the validator, straight from the request. Left to
+ * it, the body would be copied whole three times more before it is parsed.
+ */
+const readForm: MiddlewareHandler = async (c, next) => {
+	if (c.req.header("content-type")?.toLowerCase().startsWith("multipart/form-data")) {
+		try {
+			c.req.bodyCache.formData = await c.req.raw.formData();
+		} catch {
+			throw new HTTPException(400, { message: "Malformed form in request body" });
+		}
+	}
+	await next();
+};
+
+/**
  * What writes a note: creation in one request or by chunks, and deletion.
  * `writeAuth` guards the routes that create a note or open its upload, and
  * deletion: it runs before the request is validated, so an unauthenticated one
@@ -33,7 +48,7 @@ export function registerWriteRoutes(
 		return c.json(createdBody(created), 201);
 	});
 
-	app.openapi({ ...uploadNoteRoute, middleware: writeAuth }, async (c) => {
+	app.openapi({ ...uploadNoteRoute, middleware: [writeAuth, readForm] }, async (c) => {
 		const { metadata, data } = c.req.valid("form");
 		// The settings travel as a JSON string inside the multipart body.
 		const request = parseJson(createNoteMultipartRequestSchema, metadata);
@@ -52,11 +67,13 @@ export function registerWriteRoutes(
 
 	app.openapi(uploadChunkRoute, async (c) => {
 		const { uploadId, index } = c.req.valid("param");
+		const length = c.req.header("content-length");
 		await notes.receiveChunk({
 			uploadId,
 			index: Number(index),
 			hash: c.req.valid("header")["x-chunk-hash"],
-			readBody: () => c.req.arrayBuffer(),
+			length: length === undefined ? undefined : Number(length),
+			readBody: () => c.req.raw.body ?? [],
 		});
 		return c.json({ received: true as const }, 200);
 	});

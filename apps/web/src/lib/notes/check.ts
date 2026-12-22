@@ -24,7 +24,7 @@ export interface NoteSummary {
 }
 
 /** Why a note's page has no note to offer. */
-export type CheckNotice = "not_found" | "unavailable" | "rate_limited";
+export type CheckNotice = "not_found" | "unavailable" | "rate_limited" | "server_busy";
 
 export type NoteCheck =
 	| { readonly kind: "found"; readonly note: NoteSummary }
@@ -49,6 +49,7 @@ export const NOTICES: Readonly<Record<LinkNotice, NoticeText>> = {
 	},
 	unavailable: { title: "unavailable_title", body: "unavailable_description", icon: "alert" },
 	rate_limited: { title: "rate_limited_title", body: "rate_limited_description", icon: "clock" },
+	server_busy: { title: "server_busy_title", body: "server_busy_description", icon: "clock" },
 };
 
 export function summarize(info: ExistingNoteInfo): NoteSummary {
@@ -69,6 +70,8 @@ export function checkFailure(error: unknown): CheckNotice {
 	// A 429 is this visitor's own limit, not an outage: the note was neither
 	// read nor touched, and a minute is all it takes.
 	if (error instanceof SecretApiError && error.status === 429) return "rate_limited";
+	// Nor was it when the instance had no room to answer.
+	if (error instanceof SecretApiError && error.code === "server_busy") return "server_busy";
 	// An id the instance cannot have given names no note: the SDK refuses it
 	// before asking.
 	if (error instanceof SecretValidationError) return "not_found";

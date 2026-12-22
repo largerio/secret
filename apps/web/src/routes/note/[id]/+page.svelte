@@ -22,7 +22,7 @@ import { onBackForwardCache } from "#lib/utils/backForwardCache.js";
 import { isUnreachable, requestErrorMessage } from "#lib/utils/errors.js";
 import { confirmLeaving, type Loss, lossOnceOpen, lossWhileOpening } from "#lib/utils/leaving.js";
 import { renderMarkdown } from "#lib/utils/markdown.js";
-import { type ProgressView, readProgress } from "#lib/utils/progress.js";
+import { type ProgressView, paused, readProgress } from "#lib/utils/progress.js";
 import {
 	attemptsLeft,
 	isLastRead,
@@ -293,6 +293,11 @@ async function handleOpen(): Promise<void> {
 			onProgress: (info) => {
 				if (status.state === "opening") status = { ...status, progress: readProgress(info) };
 			},
+			onRetry: (reason) => {
+				if (status.state === "opening") {
+					status = { ...status, progress: paused(status.progress, reason) };
+				}
+			},
 		});
 
 		if (destroyed) {
@@ -310,6 +315,9 @@ async function handleOpen(): Promise<void> {
 			status = { state: "notice", notice: "not_found" };
 		} else if (e instanceof SecretApiError && e.status === 429) {
 			status = { state: "notice", notice: "rate_limited" };
+		} else if (e instanceof SecretApiError && e.code === "server_busy") {
+			// Its turn never came: nothing was read.
+			status = { state: "notice", notice: "server_busy" };
 		} else if (e instanceof SecretDecryptionError && current.hasPassword) {
 			// A wrong password, or a damaged key: which of them cannot be told, by design.
 			await failPassword(id, current);
@@ -429,7 +437,7 @@ navigating here sets it. -->
 	<ProgressPanel
 		view={status.progress}
 		label={openingLabel}
-		detail={t("key_stays_here")}
+		detail={status.progress.paused ? t("waiting_turn") : t("key_stays_here")}
 		steps={[t("step_download"), t("step_decrypt"), t("step_note")]}
 	/>
 	<TrustLine />

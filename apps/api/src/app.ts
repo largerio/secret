@@ -3,12 +3,12 @@ import { CAP_CHALLENGE_EXPIRES_MS, CAP_CHALLENGE_SIZE } from "@largerio/secret-s
 import { INSTANCE_LIMITS } from "@largerio/secret-shared/site";
 import { Scalar } from "@scalar/hono-api-reference";
 import { Hono, type MiddlewareHandler } from "hono";
-import { compress } from "hono/compress";
 import { type BuildInfo, UNKNOWN_BUILD } from "./buildInfo.js";
 import { type AppConfig, pageConfigOf } from "./config.js";
 import type { AppDatabase } from "./db/index.js";
 import { createHealthCheck, createReadiness } from "./health.js";
 import { type Logger, log } from "./logger.js";
+import { availableMemory, createMemory, type Memory, SMALL_BODY } from "./memory.js";
 import {
 	type AppMetrics,
 	createMetrics,
@@ -16,10 +16,11 @@ import {
 	createRequestMetrics,
 } from "./metrics.js";
 import { createWriteAuth } from "./middleware/auth.js";
-import { createBodyLimits } from "./middleware/bodyLimit.js";
+import { bodyLimitsOf, createBodyLimits } from "./middleware/bodyLimit.js";
 import { createCloseAfterError } from "./middleware/connection.js";
 import { createErrorHandler } from "./middleware/errorHandler.js";
-import { problem } from "./middleware/problem.js";
+import { createMemoryGuard } from "./middleware/memoryGuard.js";
+import { busyToHttp, problem } from "./middleware/problem.js";
 import {
 	classifyNotesPath,
 	createClientAddress,
@@ -36,6 +37,7 @@ import {
 import { createNotesService } from "./notes/service.js";
 import { createCapRoutes } from "./routes/cap.js";
 import { createCrawlerRoutes } from "./routes/crawlers.js";
+import { createDescription } from "./routes/description.js";
 import { noteErrorToHttp } from "./routes/notes/errorStatus.js";
 import { createNotesRoutes } from "./routes/notes/index.js";
 import type { Site } from "./site/load.js";
@@ -60,6 +62,8 @@ export interface CreateAppDeps {
 	 * storage, the sweep); a fresh registry by default.
 	 */
 	readonly metrics?: AppMetrics;
+	/** What large bodies may take; sized to the process's memory by default. */
+	readonly memory?: Memory;
 	/** Version and revision, read at startup (readBuildInfo). */
 	readonly build?: BuildInfo;
 	/** The web app (loadSite), served beside the API; without it, the API alone. */
@@ -91,6 +95,14 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const build = deps.build ?? UNKNOWN_BUILD;
 	const metrics =
 		deps.metrics ?? createMetrics({ db, build, quotaBytes: config.storageQuotaBytes, logger });
+	const bodyLimits = bodyLimitsOf(config);
+	const memory =
+		deps.memory ??
+		createMemory({
+			total: availableMemory(),
+			// A chunk, or a note of its size with the form that carries it.
+			kept: bodyLimits.chunk + SMALL_BODY,
+		});
 
 	// robots.txt and the sitemap: the API's, though outside /api/.
 	const crawlers = createCrawlerRoutes(config.appUrl);
@@ -99,7 +111,11 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const app = new Hono<AppEnv>();
 
 	app.onError(
-		createErrorHandler({ debug: config.debug, logger, toHttpException: noteErrorToHttp }),
+		createErrorHandler({
+			debug: config.debug,
+			logger,
+			toHttpException: (err) => noteErrorToHttp(err) ?? busyToHttp(err),
+		}),
 	);
 
 	app.notFound((c) => siteRoutes?.notFound(c) ?? problem(c, 404, "not_found", "Not found"));
@@ -123,18 +139,13 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const apiSecurityHeaders = createSecurityHeaders({ skipPaths: ["/api/v1/docs"] });
 	app.use("*", siteRoutes ? siteRoutes.securityHeaders(apiSecurityHeaders) : apiSecurityHeaders);
 	app.use("*", createCors([new URL(config.appUrl).origin]));
-	app.use("*", siteRoutes ? siteRoutes.apiOnly(compress()) : compress());
 
 	// Around the limits and the auth below, which answer before reading a body.
 	app.use("*", createCloseAfterError());
 
-	app.use(
-		"*",
-		createBodyLimits({
-			note: config.maxFileSize * config.maxFilesPerNote + 1024 * 1024,
-			chunk: config.chunkSize + 1024, // chunk + overhead
-		}),
-	);
+	app.use("*", createMemoryGuard(memory, [...HEALTH_PATHS, METRICS_PATH]));
+
+	app.use("*", createBodyLimits(bodyLimits, memory));
 
 	// Per-IP rate limits, one bound per endpoint class:
 	//   create   30/min — the scarcest resource (every call stores a new note)
@@ -261,9 +272,17 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	// it: a format 1 read is a POST too, and needs none.
 	v1.route(
 		"/notes",
-		createNotesRoutes(createNotesService({ db, serverKey, storage, metrics, limits: config }), {
-			writeAuth: createWriteAuth(config.apiKeys),
-		}),
+		createNotesRoutes(
+			createNotesService({
+				db,
+				serverKey,
+				storage,
+				metrics,
+				limits: config,
+				transfers: memory.transfers,
+			}),
+			{ writeAuth: createWriteAuth(config.apiKeys) },
+		),
 	);
 
 	// The limits of the pages' settings, and only them: the pages and the
@@ -272,15 +291,20 @@ export function createApp(deps: CreateAppDeps): CreatedApp {
 	const limits = Object.fromEntries(INSTANCE_LIMITS.map((limit) => [limit, pageConfig[limit]]));
 	v1.get("/config", (c) => c.json(limits));
 
-	v1.doc31("/openapi.json", {
-		openapi: "3.1.0",
-		info: {
-			title: "Secret API",
-			version: build.version,
-			description:
-				"Zero-knowledge encrypted note and file sharing API. Data is encrypted client-side before transmission; the server never sees plaintext.",
-		},
-	});
+	v1.get(
+		"/openapi.json",
+		createDescription(() =>
+			v1.getOpenAPI31Document({
+				openapi: "3.1.0",
+				info: {
+					title: "Secret API",
+					version: build.version,
+					description:
+						"Zero-knowledge encrypted note and file sharing API. Data is encrypted client-side before transmission; the server never sees plaintext.",
+				},
+			}),
+		),
+	);
 
 	v1.get(
 		"/docs",

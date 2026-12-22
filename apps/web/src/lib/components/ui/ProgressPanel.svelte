@@ -47,7 +47,7 @@ const offset = $derived(
 
 	<div class="flex flex-col gap-1">
 		<p class="m-0 text-[15px] font-medium">{label}</p>
-		<p class="m-0 text-[13px] {view.interrupted ? 'text-warn' : 'text-faint'}">{detail}</p>
+		<p class="m-0 text-[13px] {view.paused ? 'text-warn' : 'text-faint'}">{detail}</p>
 	</div>
 
 	<div
@@ -82,9 +82,9 @@ const offset = $derived(
 		{/each}
 	</ol>
 
-	<!-- Announces each step as it starts, not every percent of it, and an upload
-	     that stops, then goes on. -->
-	<p class="sr-only" role="status">{view.interrupted ? detail : steps[view.step]}</p>
+	<!-- Announces each step as it starts, not every percent of it, and one that
+	     has to wait, then goes on. -->
+	<p class="sr-only" role="status">{view.paused ? detail : steps[view.step]}</p>
 </section>
 
 <style>

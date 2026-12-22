@@ -20,6 +20,8 @@ vi.mock("@aws-sdk/client-s3", () => {
 		S3Client: class MockS3Client {
 			send = mockSend;
 			destroy = mockDestroy;
+			// What it is given is run by the real client (s3-uploads.test.ts).
+			middlewareStack = { add: () => {} };
 			constructor(config: unknown) {
 				clientConfigs.push(config);
 			}
@@ -279,6 +281,35 @@ describe("S3Storage", () => {
 			const result = await storage.read("notes/note123");
 			expect(Buffer.isBuffer(result)).toBe(true);
 			expect(result).toEqual(Buffer.from(testData));
+		});
+
+		it("writes the pieces it comes in into one buffer of the length announced", async () => {
+			const announce = (length: number) => {
+				const stream = new ReadableStream<Uint8Array>({
+					start(controller) {
+						for (const piece of [[1, 2], [3], [4, 5]]) {
+							controller.enqueue(new Uint8Array(piece));
+						}
+						controller.close();
+					},
+				});
+				mockSend.mockResolvedValueOnce({
+					Body: { transformToWebStream: () => stream },
+					ContentLength: length,
+				});
+			};
+
+			announce(5);
+			const whole = await storage.read("notes/note123");
+			expect(whole).toEqual(Buffer.from([1, 2, 3, 4, 5]));
+			expect(whole.buffer.byteLength).toBe(5);
+
+			// Never a note cut short in silence.
+			announce(4);
+			await expect(storage.readChunk("note123", 0)).rejects.toThrow(RangeError);
+			// Nor one with bytes nobody sent after it.
+			announce(6);
+			expect(await storage.read("notes/note123")).toEqual(Buffer.from([1, 2, 3, 4, 5]));
 		});
 
 		it("throws when response body is empty", async () => {

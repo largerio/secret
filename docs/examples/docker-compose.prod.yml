@@ -18,8 +18,10 @@
 #                  counts as a good deploy. It polls liveness: a proxy that
 #                  routes by Docker's health status drops an unhealthy
 #                  container, and a slow storage would take the site down.
-#   mem_limit      Reads are buffered in memory; size it above your largest
-#                  expected file, not below.
+#   mem_limit      The app reads this limit at startup, and makes large uploads
+#                  and downloads wait their turn rather than go past it,
+#                  whatever the size of the files. More memory lets more of
+#                  them through at once: see docs/self-hosting.md#memory.
 #   logging        The json-file driver is unbounded by default and will fill
 #                  the disk given enough months.
 #

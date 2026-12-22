@@ -741,6 +741,25 @@ describe("GET /api/v1/notes/:id", () => {
 		expect(new Date(json.expiresAt).getTime()).not.toBeNaN();
 	});
 
+	it.each([0, 1, 2])("answers a large note whole, %i bytes past a multiple of 3", async (past) => {
+		const encryptedData = randomBytes(450_000 + past).toString("base64");
+		const { id } = await createTestNote({ encryptedData });
+
+		const res = await app.request(`/api/v1/notes/${id}`);
+		const body = await res.text();
+		expect(res.headers.get("Content-Type")).toBe("application/json");
+		expect(res.headers.get("Content-Length")).toBe(String(body.length));
+		expect(JSON.parse(body)).toMatchObject({ encryptedData, fileCount: 0 });
+
+		// As it is, whatever its client accepts: nothing is compressed per request.
+		const accepting = await app.request(`/api/v1/notes/${id}`, {
+			headers: { "Accept-Encoding": "gzip" },
+		});
+		expect(accepting.headers.get("Content-Encoding")).toBeNull();
+		expect(accepting.headers.get("Content-Length")).toBe(String(body.length));
+		expect(await accepting.text()).toBe(body);
+	});
+
 	it("returns 404 for a non-existent note", async () => {
 		const res = await app.request("/api/v1/notes/nonexistent1");
 		expect(res.status).toBe(404);
@@ -1835,7 +1854,10 @@ describe("Chunked upload flow", () => {
 		expect((await res.json()).error).toBe("Upload already completed");
 	});
 
-	it("rejects empty chunk body", async () => {
+	it.each([
+		["of no declared length", {}, { body: new Uint8Array(0) as BodyInit }],
+		["declared empty", { "Content-Length": "0" }, {}],
+	])("rejects an empty chunk body %s", async (_, headers, init) => {
 		const { json: initJson } = await initUpload({ chunkCount: 1 });
 
 		const res = await app.request(`/api/v1/notes/upload/${initJson.uploadId}/chunks/0`, {
@@ -1843,8 +1865,9 @@ describe("Chunked upload flow", () => {
 			headers: {
 				"Content-Type": "application/octet-stream",
 				"X-Chunk-Hash": sha256hex(new Uint8Array(0)),
+				...headers,
 			},
-			body: new Uint8Array(0) as BodyInit,
+			...init,
 		});
 		expect(res.status).toBe(400);
 		expect((await res.json()).error).toBe("Empty chunk body");

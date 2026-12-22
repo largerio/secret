@@ -124,6 +124,36 @@ export async function holdNoteChecks(
 }
 
 /**
+ * Answers the first request to `url` as an instance without room for it does
+ * (PROTOCOL.md, "Errors"), and holds the next until `release` is called, so a
+ * test can look at a page while it waits its turn. `sent` counts them.
+ */
+export async function turnAwayOnce(
+	context: BrowserContext,
+	url: string,
+): Promise<{ sent: () => number; release: () => void }> {
+	let release: () => void = () => undefined;
+	const released = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let sent = 0;
+	await context.route(url, async (route) => {
+		sent++;
+		if (sent === 1) {
+			return route.fulfill({
+				status: 503,
+				contentType: "application/problem+json",
+				headers: { "Retry-After": "1" },
+				body: JSON.stringify({ code: "server_busy", error: "Server busy, try again shortly" }),
+			});
+		}
+		await released;
+		return route.continue();
+	});
+	return { sent: () => sent, release };
+}
+
+/**
  * Convenience wrapper that creates a default single-read text note.
  */
 export async function createTextNote(page: Page, text: string): Promise<string> {

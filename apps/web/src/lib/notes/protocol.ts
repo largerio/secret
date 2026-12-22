@@ -39,13 +39,19 @@ export type Request =
 	  };
 
 /**
+ * Why a call waits before it sends a request again: the connection was cut, or
+ * the instance is busy, and had no room for it yet.
+ */
+export type Pause = "interrupted" | "busy";
+
+/**
  * What the worker answers: once ready, then each call's progress, the retries
  * it waits to make, and its result or error.
  */
 export type Answer =
 	| { readonly kind: "ready" }
 	| { readonly kind: "progress"; readonly call: number; readonly info: ProgressInfo }
-	| { readonly kind: "retry"; readonly call: number }
+	| { readonly kind: "retry"; readonly call: number; readonly reason: Pause }
 	| { readonly kind: "result"; readonly call: number; readonly value: unknown }
 	| { readonly kind: "error"; readonly call: number; readonly error: SentError };
 

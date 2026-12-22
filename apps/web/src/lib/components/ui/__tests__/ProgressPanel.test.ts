@@ -22,8 +22,11 @@ describe("the progress panel", () => {
 		expect(announced(panel)).toBe("Upload");
 	});
 
-	it("says and announces that the upload was interrupted, where it stood", () => {
-		const panel = show({ ...uploading, interrupted: true }, "Upload interrupted. Trying again…");
+	it("says and announces why it stands still, where it stood", () => {
+		const panel = show(
+			{ ...uploading, paused: "interrupted" },
+			"Upload interrupted. Trying again…",
+		);
 
 		expect(announced(panel)).toBe("Upload interrupted. Trying again…");
 		expect(one(panel, "[role=progressbar]").getAttribute("aria-valuenow")).toBe("25");

@@ -9,6 +9,7 @@ import { findNonce, prng, solveProofOfWork } from "@largerio/secret-cli/pow";
 import { SecretClient } from "@largerio/secret-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type AppDatabase, createDatabase } from "../db/index.js";
+import { createMemory, type Memory } from "../memory.js";
 import { LocalStorage } from "../storage/local.js";
 import { createTestApp } from "./testApp.js";
 
@@ -45,12 +46,13 @@ function removeFiles(): void {
 	rmSync(TEST_FILES_PATH, { recursive: true, force: true });
 }
 
-async function listen(env: Record<string, string>): Promise<string> {
+async function listen(env: Record<string, string>, memory?: Memory): Promise<string> {
 	const { app, stop } = createTestApp({
 		db,
 		serverKey: SERVER_KEY,
 		storage: new LocalStorage(TEST_FILES_PATH),
 		env,
+		...(memory ? { memory } : {}),
 	});
 	stops.push(stop);
 	const port = await new Promise<number>((resolve) => {
@@ -203,6 +205,35 @@ describe("the instance's proof of work, as the command line solves it", () => {
 			status: 401,
 			code: "unauthorized",
 		});
+	});
+
+	it("gives a token that a server_busy leaves good, for the same request sent again", async () => {
+		const memory = createMemory({ total: 4 * 1024 * 1024, maxWaitMs: 1, sockets: () => 0 });
+		const url = await listen({ CAP_CHALLENGE_COUNT: "1", CAP_DIFFICULTY: "1" }, memory);
+		const token = await solveProofOfWork(url, { fetch });
+		const body = JSON.stringify({
+			encryptedData: randomBytes(100 * 1024).toString("base64"),
+			clientNonce: randomBytes(24).toString("base64"),
+			hasPassword: false,
+			expiresIn: 3600,
+			maxReads: 1,
+			fileCount: 1,
+		});
+		const write = async () => {
+			const res = await fetch(`${url}/api/v1/notes`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", "X-Cap-Token": token },
+				body,
+			});
+			return { status: res.status, answer: await res.json() };
+		};
+
+		const others = await memory.transfers.acquire(3 * 1024 * 1024);
+		expect(await write()).toMatchObject({ status: 503, answer: { code: "server_busy" } });
+		others.release();
+
+		expect(await write()).toMatchObject({ status: 201 });
+		expect(await write()).toMatchObject({ status: 401, answer: { code: "unauthorized" } });
 	});
 
 	it("meets the rate limit of /api/cap/*, 60 requests a minute, with the wait it gives", async () => {

@@ -16,6 +16,24 @@ export function stubStorage(overrides: Partial<StorageBackend> = {}): StorageBac
 	};
 }
 
+/** A backend that keeps what it is given in memory: no test waits for a busy disk. */
+export function memoryStorage(): StorageBackend {
+	const objects = new Map<string, Buffer>();
+	const write = (key: string, data: Buffer): Promise<string> => {
+		objects.set(key, Buffer.from(data));
+		return Promise.resolve(key);
+	};
+	// A copy each time: the server decrypts in place what it reads.
+	const read = (key: string): Promise<Buffer> =>
+		Promise.resolve(Buffer.from(objects.get(key) as Buffer));
+	return stubStorage({
+		save: write,
+		read,
+		saveChunk: (noteId, index, data) => write(`${noteId}/${String(index)}`, data),
+		readChunk: (noteId, index) => read(`${noteId}/${String(index)}`),
+	});
+}
+
 /**
  * A real backend whose first chunk write, its bytes stored, waits for
  * `release()` before it answers: the moment the chunk is in the storage and

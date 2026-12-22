@@ -16,7 +16,7 @@ import { createTestApp } from "./testApp.js";
 // The SDK and the API each have their own tests, against a mocked other side.
 // Here the real client talks to the real application over HTTP, as it does
 // once deployed, so a mismatch between them (an endpoint, a header, a limit, a
-// chunk size, an encoding, what compression does to a response) fails a test.
+// chunk size, an encoding) fails a test.
 // Writes authenticate with an API key, as an SDK user does; the Cap widget is
 // a browser concern.
 vi.mock("../routes/cap.js", () => ({

@@ -1,4 +1,4 @@
-import { SecretApiError, type SecretClientConfig } from "@largerio/secret-sdk";
+import { SecretApiError, type SecretClientConfig, SecretNetworkError } from "@largerio/secret-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Answer, Request } from "../protocol.js";
 
@@ -115,23 +115,99 @@ describe("the worker", () => {
 		]);
 	});
 
+	/** The waits a call's client asks for as the same failure comes back, up to its last. */
+	function waitsAfter(error: SecretApiError | SecretNetworkError): number[] {
+		const { maxRetries = 0, retryBackoffMs } = constructed.mock.lastCall?.[0] ?? {};
+		const waits: number[] = [];
+		for (let attempt = 1; attempt <= maxRetries; attempt++) {
+			const wait = retryBackoffMs?.(attempt, error);
+			if (wait === undefined) break;
+			waits.push(wait);
+		}
+		return waits;
+	}
+
+	const create11: Request = { kind: "create", call: 11, options: { text: "hi" } };
+	const read11: Request = {
+		kind: "read",
+		call: 11,
+		id: "n1",
+		keyFragment: "1.k",
+		readId: "r1",
+	};
+
 	it("waits, longer each time, to send a chunk again, and says so", async () => {
+		let waits: number[] = [];
+		sdk.createNote.mockImplementation(async () => {
+			waits = waitsAfter(new SecretNetworkError("Network request failed"));
+			return { id: "n1" };
+		});
+
+		const answers = await answersTo(create11);
+
+		expect(waits).toEqual([1_000, 4_000, 10_000, 20_000, 30_000]);
+		expect(answers).toEqual([
+			...waits.map(() => ({ kind: "retry", call: 11, reason: "interrupted" })),
+			{ kind: "result", call: 11, value: { id: "n1" } },
+		]);
+	});
+
+	it.each([
+		["create", create11],
+		["read", read11],
+	])("waits its turn when the instance is busy, for a %s, and says so", async (_name, request) => {
+		let waits: number[] = [];
+		const onceServed = async () => {
+			const busy = (retryAfter?: number) =>
+				new SecretApiError("Server busy", 503, { code: "server_busy", retryAfter });
+			waits = [...waitsAfter(busy(7)), ...waitsAfter(busy())];
+			return { files: [] };
+		};
+		sdk.createNote.mockImplementation(onceServed);
+		sdk.readNoteInto.mockImplementation(onceServed);
+		staging.files.mockResolvedValue([]);
+
+		const answers = await answersTo(request);
+
+		// The wait the instance asks for, or five seconds.
+		expect(waits).toEqual([...Array(20).fill(7_000), ...Array(20).fill(5_000)]);
+		expect(answers.slice(0, -1)).toEqual(
+			waits.map(() => ({ kind: "retry", call: 11, reason: "busy" })),
+		);
+		expect(answers.at(-1)).toMatchObject({ kind: "result", call: 11 });
+	});
+
+	it("counts a chunk's interruptions apart from the turns it waits for", async () => {
+		const busy = new SecretApiError("Server busy", 503, { code: "server_busy", retryAfter: 5 });
+		const cut = new SecretNetworkError("Network request failed");
 		const waits: Array<number | undefined> = [];
 		sdk.createNote.mockImplementation(async () => {
-			const config = constructed.mock.lastCall?.[0];
-			for (let attempt = 1; attempt <= (config?.maxRetries ?? 0); attempt++) {
-				waits.push(config?.retryBackoffMs?.(attempt));
+			const backoff = constructed.mock.lastCall?.[0]?.retryBackoffMs;
+			// Two chunks: the first waits its turn at length, cut now and then.
+			for (const failures of [[busy, busy, cut, busy, busy, busy, busy, cut], [cut]]) {
+				failures.forEach((error, index) => {
+					waits.push(backoff?.(index + 1, error));
+				});
 			}
 			return { id: "n1" };
 		});
 
-		const answers = await answersTo({ kind: "create", call: 11, options: { text: "hi" } });
+		await answersTo(create11);
 
-		expect(waits).toEqual([1_000, 4_000, 10_000, 20_000, 30_000]);
-		expect(answers).toEqual([
-			...waits.map(() => ({ kind: "retry", call: 11 })),
-			{ kind: "result", call: 11, value: { id: "n1" } },
-		]);
+		expect(waits).toEqual([5_000, 5_000, 1_000, 5_000, 5_000, 5_000, 5_000, 4_000, 1_000]);
+	});
+
+	it("never waits to read again after any other failure: it could spend two reads", async () => {
+		staging.files.mockResolvedValue([]);
+		sdk.readNoteInto.mockImplementation(async () => {
+			expect(waitsAfter(new SecretNetworkError("Network request failed"))).toEqual([]);
+			expect(waitsAfter(new SecretApiError("Bad gateway", 502))).toEqual([]);
+			return { files: [] };
+		});
+
+		const answers = await answersTo(read11);
+
+		expect(answers).toEqual([{ kind: "result", call: 11, value: { files: [] } }]);
 	});
 
 	it("reads a note into its staging, handing its files back as what was staged", async () => {
@@ -205,7 +281,7 @@ describe("the worker", () => {
 		]);
 	});
 
-	it("retries nothing but a create, which has a client of its own", async () => {
+	it("retries nothing but creates and reads, each with a client of its own", async () => {
 		sdk.checkNote.mockResolvedValue({ exists: false });
 		sdk.deleteNote.mockResolvedValue(undefined);
 		sdk.createNote.mockResolvedValue({ id: "n1" });
@@ -215,14 +291,13 @@ describe("the worker", () => {
 		const answers = await answersTo(
 			{ kind: "check", call: 7, id: "n1" },
 			{ kind: "prepare", call: 8 },
-			{ kind: "read", call: 9, id: "n1", keyFragment: "1.k", readId: "r1" },
 			{ kind: "delete", call: 10, id: "n1", deleteToken: "t" },
 		);
 
-		expect(answers.map((answer) => answer.kind)).toEqual(["result", "result", "result", "result"]);
+		expect(answers.map((answer) => answer.kind)).toEqual(["result", "result", "result"]);
 		expect(constructed.mock.calls).toEqual([[undefined]]);
 
-		await answersTo({ kind: "create", call: 11, options: { text: "hi" } });
-		expect(constructed).toHaveBeenCalledTimes(2);
+		await answersTo(create11, read11);
+		expect(constructed).toHaveBeenCalledTimes(3);
 	});
 });

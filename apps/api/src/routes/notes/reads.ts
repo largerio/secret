@@ -8,7 +8,7 @@ import {
 	readWithProofsRoute,
 	streamNoteRoute,
 } from "./openapi-routes.js";
-import { rawResponse, streamResponse } from "./responses.js";
+import { jsonResponse, rawResponse, streamResponse } from "./responses.js";
 
 /**
  * What reads a note: its state, its ciphertext in one piece or as a stream in
@@ -55,29 +55,19 @@ export function registerReadRoutes(app: OpenAPIHono, notes: NotesService): void 
 		);
 	});
 
+	// The reads wait for room in memory: each is given its request's signal, so
+	// that a client that has left waits no longer, and spends no read.
 	app.openapi(readNoteRoute, async (c) => {
 		// Its answer has format 0's fields: format 1 notes are not served here.
-		const { meta, ciphertext } = await notes.read(c.req.valid("param").id);
-		return c.json(
-			{
-				encryptedData: ciphertext.toString("base64"),
-				clientNonce: meta.opening.clientNonce,
-				hasPassword: meta.hasPassword,
-				...(meta.opening.salt ? { salt: meta.opening.salt } : {}),
-				fileCount: meta.fileCount,
-				createdAt: meta.createdAt.toISOString(),
-				expiresAt: meta.expiresAt.toISOString(),
-			},
-			200,
-		);
+		return jsonResponse(await notes.read(c.req.valid("param").id, c.req.raw.signal));
 	});
 
 	app.openapi(rawNoteRoute, async (c) => {
-		return rawResponse(await notes.read(c.req.valid("param").id));
+		return rawResponse(await notes.read(c.req.valid("param").id, c.req.raw.signal));
 	});
 
 	app.openapi(streamNoteRoute, async (c) => {
-		return streamResponse(await notes.stream(c.req.valid("param").id));
+		return streamResponse(await notes.stream(c.req.valid("param").id, c.req.raw.signal));
 	});
 
 	// A POST: it changes the note (a read spent, or a wrong password counted),
@@ -85,6 +75,7 @@ export function registerReadRoutes(app: OpenAPIHono, notes: NotesService): void 
 	// keep. It answers as /stream does, whether the note went up whole or in a
 	// session.
 	app.openapi(readWithProofsRoute, async (c) => {
-		return streamResponse(await notes.readWithProofs(c.req.valid("param").id, c.req.valid("json")));
+		const { id } = c.req.valid("param");
+		return streamResponse(await notes.readWithProofs(id, c.req.valid("json"), c.req.raw.signal));
 	});
 }

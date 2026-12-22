@@ -1,3 +1,5 @@
+import type { SecretApiError, SecretNetworkError } from "./errors.js";
+
 /**
  * Payload types are declared here rather than re-exported from
  * `@largerio/secret-shared`, which is a private workspace package that is never
@@ -63,12 +65,20 @@ export interface SecretClientConfig {
 	 * network errors, timeouts, and 5xx responses; and for a chunk, on the 409
 	 * `chunk_in_flight` of an instance still waiting for an upload of it that
 	 * was cut short. Default: 0 (no retry). E.g. 2 = up to 3 attempts total.
-	 * Note creation, deletion and reads are never retried: a read spends one of
-	 * the note's reads as soon as it is served.
+	 * Note creation, deletion and reads are retried on a 503 `server_busy`
+	 * alone, which every request is: the instance had no room for it, and did
+	 * nothing of it. After any other failure, a read may have been spent.
 	 */
 	readonly maxRetries?: number;
-	/** Backoff (ms) before retry attempt N (1-based). Default: 2**N * 250. */
-	readonly retryBackoffMs?: (attempt: number) => number;
+	/**
+	 * Backoff (ms) before retry attempt N (1-based), given what failed;
+	 * undefined gives up, whatever retries are left. Default: 2**N * 250, or
+	 * after a `server_busy` the wait the instance asks for.
+	 */
+	readonly retryBackoffMs?: (
+		attempt: number,
+		error: SecretApiError | SecretNetworkError,
+	) => number | undefined;
 }
 
 /** What any call of the client takes. */

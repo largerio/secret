@@ -8,14 +8,34 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ## [Unreleased]
 
+### Security
+
+- Large uploads and downloads no longer make the container run out of memory and restart, however many come at once. The app reads its container's memory limit at startup, and only takes in the request bodies, and loads the notes, that fit: the others wait their turn, for 30 seconds at most, then get `503` with the code `server_busy` and `Retry-After`. A body is only read once its request has passed the rate limits and the write authentication. Nothing is spent by a request refused this way, neither the read of a note nor the proof of work of a write: the same request can be sent again. Downloads, however slow, always leave room for a chunk to go up. [Memory](https://github.com/largerio/secret/blob/main/docs/self-hosting.md#memory) says how to size the container.
+- A client that takes nothing of its answer for 5 minutes has its connection closed, where it could keep a note in memory for as long as it liked.
+- The app takes a limited number of connections at a time, about 500 in a container of 256 MB and 1,200 in one of 512 MB, and serves the requests of each in turn. When answers that clients leave unread fill its memory, any other request waits its turn as large files do, except the health probes.
+
 ### Added
 
+- On a busy instance, the web app waits its turn to send or open a note, for ten minutes or so, and says so. If its turn never comes, nothing was read or lost.
 - Pasting an image or files into a new note attaches them, as dropping them does: a screenshot, an image copied from a page, files copied in a file manager. Pasting them did nothing before. Text pastes as it did, even when it comes with an image of itself, as a spreadsheet's cells do. (#316)
+
+### Changed
+
+- A note sent in one request is limited to two chunks plus 1 MiB: 9 MiB by default, down from 101 MiB. The web app, the SDK and the command line already send larger notes in an upload session, chunk by chunk.
+- The server encrypts each chunk as it arrives, in a single buffer, where it made several copies of it first: an upload costs it less memory, and about 10% less CPU time.
+- The server decrypts its own layer in place, and writes the JSON of a format 0 note as it sends it: reading a note takes its size in memory, or its longest chunk's, where it took several times that.
+- The API compresses its description (`/api/v1/openapi.json`) once, in Brotli too, and its other answers no more: each compression held 256 KB of memory until its client had read the answer.
+- The image's health check is a `wget`, where it started a Node process every 30 seconds, which took 24 MB of the container's memory each time.
+- With S3 storage, a chunk goes to the bucket piece by piece. Over HTTPS, all of it was copied in memory for as long as the bucket took to receive it.
 
 ### Fixed
 
 - A note read for the last time exists only on the page that shows it, and a reload, a closed tab, Back or "Create my own note" lost it without a word. Leaving the page now asks first, until the note's text is copied and all its files are downloaded. A note its link still opens is left without a question, as before. Browsers on iOS ask before a link or Back only: they let no page ask before it is reloaded or closed. (#316)
 - An upload no longer fails at the first cut. A file larger than a chunk (4 MiB, unless the instance sets `CHUNK_SIZE`) is sent chunk by chunk: a chunk that did not get through is now sent again, up to five times over a minute, and the page says so meanwhile. After a change of network, the instance refuses the chunk (`409`, `chunk_in_flight`) for as long as it waits for the rest of the lost one: 60 seconds behind Traefik by default, which the page outlasts, but five minutes without a proxy, which it does not. A note sent in a single request is still sent only once. (#316)
+
+### Upgrade notes
+
+- A script that calls the API without the SDK, and sends notes over 9 MiB in one request, now gets `413`. Send them in an [upload session](https://github.com/largerio/secret/blob/main/PROTOCOL.md#in-an-upload-session), or raise `CHUNK_SIZE`: the limit is twice that, plus 1 MiB.
 
 ## [1.8.4] - 2026-12-21
 

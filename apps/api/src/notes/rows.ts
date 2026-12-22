@@ -248,6 +248,31 @@ export function metaOf<Opening extends NoteOpening>(
 	};
 }
 
+/**
+ * What a file or chunked note is taken for when its row has no size: one
+ * written before the database recorded them. No instance took more at once.
+ */
+const UNRECORDED_SIZE = 128 * 1024 * 1024;
+
+type StoredNote = Pick<NoteRow, "encryptedData" | "filePath" | "chunkCount" | "sizeBytes">;
+
+/** A note's length, as it is stored. */
+export function storedSize(note: StoredNote): number {
+	return inStorage(note) ? note.sizeBytes || UNRECORDED_SIZE : note.encryptedData.length;
+}
+
+/**
+ * The most of a note in memory at a time as it is served: a note sent whole,
+ * or a chunk of one sent in a session, `longestChunk` unless the instance took
+ * longer ones when the note was written.
+ */
+export function servedAtOnce(note: StoredNote, longestChunk: number): number {
+	const size = storedSize(note);
+	return isChunked(note)
+		? Math.min(size, Math.max(longestChunk, Math.ceil(size / note.chunkCount)))
+		: size;
+}
+
 export function noteExists(db: AppDatabase | Transaction, id: string): boolean {
 	return db.select({ id: notes.id }).from(notes).where(eq(notes.id, id)).get() !== undefined;
 }
@@ -298,7 +323,8 @@ export function lookUpNote(db: AppDatabase, id: string): NoteLookup {
 // delivering it. The row is read again inside the transaction, so a reader
 // that lost the race to a concurrent burn gets a refusal — the callback is
 // synchronous on a single connection, which is what keeps two readers from
-// both being served.
+// both being served. So does one whose note expired while it waited for room,
+// or for the storage.
 //
 // Returns whether the read burned the note, and the purge the burn queued, for
 // the caller to run once the ciphertext is delivered; `purgeDelayMs` holds the
@@ -314,6 +340,7 @@ export function spendRead(
 				id: notes.id,
 				readCount: notes.readCount,
 				maxReads: notes.maxReads,
+				expiresAt: notes.expiresAt,
 				filePath: notes.filePath,
 				chunkCount: notes.chunkCount,
 			})
@@ -321,7 +348,7 @@ export function spendRead(
 			.where(eq(notes.id, id))
 			.get();
 
-		if (note === undefined) {
+		if (note === undefined || note.expiresAt < new Date()) {
 			return undefined;
 		}
 

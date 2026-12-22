@@ -228,8 +228,8 @@ are the ones you're most likely to need:
 | `APP_FOOTER_TEXT`, `APP_OG_IMAGE_URL` | — | A footer text, and the image shown in link previews |
 | `MAX_CHUNKED_FILE_SIZE` | `524288000` | The most file bytes a note can carry (500 MB). Its padding takes a little more room: at most 6.25%, and 0.8% at 500 MB |
 | `MAX_FILES_PER_NOTE` | `10` | Files per note, 10 at most |
-| `MAX_FILE_SIZE` | `10485760` | Sets the body limit of a note sent in one request: `MAX_FILE_SIZE × MAX_FILES_PER_NOTE`, plus 1 MB. Larger notes go up in chunks, so there's rarely a reason to change it |
-| `CHUNK_SIZE` | `4194304` | The size of those chunks (4 MB). The web app follows it; SDK clients must pass the same value as `chunkSize` |
+| `MAX_FILE_SIZE` | `10485760` | Lowers the body limit of a note sent in one request, two chunks plus 1 MB, to `MAX_FILE_SIZE × MAX_FILES_PER_NOTE` plus 1 MB when that is less. Larger notes go up in chunks, so there's rarely a reason to change it |
+| `CHUNK_SIZE` | `4194304` | The size of those chunks (4 MB). The web app follows it; SDK clients must pass the same value as `chunkSize`. Larger chunks take more [memory](#memory) |
 | `MAX_EXPIRY` | `2592000` | The longest a note can live, in seconds (30 days). It can only be lowered, to 300 at least |
 | `STORAGE_QUOTA_BYTES` | `0` | The total room for encrypted notes, `0` for no limit. Past it, writes get `507` until notes expire or are deleted. Usage shows in the [metrics](#metrics) |
 | `STORAGE_RECONCILE` | `true` | The daily sweep that deletes stored files no note points to. It needs a bucket or `FILES_PATH` used by this instance alone: see [Storage cleanup](#storage-cleanup) |
@@ -274,6 +274,38 @@ with `S3_ACCESS_KEY_ID_FILE` and `S3_SECRET_ACCESS_KEY_FILE`.
 Give each instance a bucket of its own, without versioning, and add the
 lifecycle rule from [S3 bucket settings](#s3-bucket-settings).
 
+### Memory
+
+The app reads its container's memory limit at startup, or the machine's
+memory when there is none, and never holds more large uploads and downloads
+at once than fit in it. The others wait their turn, for 30 seconds at most,
+then get `503` with the code `server_busy`, and a note refused this way keeps
+its reads. The web app then says that it waits its turn, and asks again for
+ten minutes or so. Notes under 64 KB never wait.
+
+256 MB (`mem_limit: 256m` in compose) is enough for a small team: 13 large
+files can go down at the very same time, or 17 go up. With 512 MB, 32 or 41
+can, and past 1 GB more memory changes nothing. Count the transfers that run
+at once, not the size of the files, which only go through a chunk at a time:
+chunks twice as large (`CHUNK_SIZE`) let half as many through.
+
+Slow downloads take more room than the others, since the system also keeps
+what a connection hasn't received yet, up to 4 MB each. One that receives
+nothing at all for 5 minutes is cut off. However many there are, they always
+leave room for a chunk to go up: uploads get slower, and don't stop.
+
+Pages, short notes and every other answer take room too when nobody reads
+them. The app takes about 500 connections at a time with 256 MB, and 1,200
+with 512 MB. When unread answers fill its memory, every request waits its
+turn as large files do, except the [health probes](#health-probes).
+
+The app doesn't limit how many connections one address opens. Limit them at
+your reverse proxy: a hundred or so for each address is plenty. Without that,
+a few hundred opened on purpose can still take more memory than a small
+container has. Nginx does it with `limit_conn`. Traefik does with
+`inFlightReq`, whose `sourceCriterion` must be the client's address
+(`ipStrategy`): by default, it counts all the visitors of a site together.
+
 ---
 
 ## Reverse proxy & HTTPS
@@ -303,17 +335,16 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        client_max_body_size 150M;
+        client_max_body_size 10M;
     }
 }
 ```
 
 Two things to check:
 
-- The body limit must fit the largest single upload request,
-  `MAX_FILE_SIZE × MAX_FILES_PER_NOTE + 1 MB` (about 101 MB by default). It
-  doesn't need to fit `MAX_CHUNKED_FILE_SIZE`: large notes go up in 4 MB
-  chunks, one request each.
+- The body limit must fit the largest single upload request, two chunks
+  (`CHUNK_SIZE`, 4 MB by default) plus 1 MB. It doesn't need to fit
+  `MAX_CHUNKED_FILE_SIZE`: large notes go up in chunks, one request each.
 - Set `APP_URL` in `.env` to your `https://` address.
 
 ### Making rate limiting work behind a proxy
@@ -1255,5 +1286,14 @@ is in the logs, as `database probe failed` or `storage probe failed`. See
 ### Uploads fail behind a reverse proxy
 
 Raise the proxy's request body limit (`client_max_body_size` in Nginx) to at
-least `MAX_FILE_SIZE × MAX_FILES_PER_NOTE + 1 MB` (about 101 MB by default):
-see [Reverse proxy & HTTPS](#reverse-proxy--https).
+least two chunks (`CHUNK_SIZE`) plus 1 MB, 9 MB by default: see
+[Reverse proxy & HTTPS](#reverse-proxy--https).
+
+### Uploads or downloads get `503` with `server_busy`
+
+More large files went up or down at once than the container has memory for.
+Nothing is lost: the web app waits its turn and asks again by itself, and the
+SDK does with [`maxRetries`](../packages/sdk-js/README.md#configuration). If it
+happens often, raise the container's limit: see [Memory](#memory). When pages
+get it too, clients open a lot of connections and leave the answers unread:
+limit the connections of an address at your reverse proxy.

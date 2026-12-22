@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { SecretApiError, SecretNetworkError } from "../errors.js";
 
 async function catchApiError(promise: Promise<unknown>): Promise<SecretApiError> {
@@ -1808,13 +1808,36 @@ describe("request policy (timeout + retry)", () => {
 			.mockResolvedValueOnce(chunkInFlight())
 			.mockResolvedValueOnce(chunkInFlight())
 			.mockResolvedValueOnce(okResponse({ received: true }));
-		const backoff = vi.fn(() => 0);
+		const backoff = vi.fn<NonNullable<HttpClientConfig["retryBackoffMs"]>>(() => 0);
 		const config = policyConfig(fetchMock, { maxRetries: 3, retryBackoffMs: backoff });
 
 		await uploadChunk(config, "upload1", 0, new Uint8Array([1, 2, 3]), "hash");
 
 		expect(fetchMock).toHaveBeenCalledTimes(4);
-		expect(backoff.mock.calls).toEqual([[1], [2], [3]]);
+		expect(backoff.mock.calls).toEqual([
+			[1, expect.any(SecretNetworkError)],
+			[2, expect.objectContaining({ status: 409, code: "chunk_in_flight" })],
+			[3, expect.objectContaining({ status: 409, code: "chunk_in_flight" })],
+		]);
+	});
+
+	test("gives up as soon as the backoff says so, with what failed last", async () => {
+		const fetchMock = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(errorResponse(502, { error: "bad gateway" }))
+			.mockRejectedValueOnce(new TypeError("network down"));
+		const giveUpAt = (last: number) =>
+			policyConfig(fetchMock, {
+				maxRetries: 5,
+				retryBackoffMs: (attempt) => (attempt < last ? 0 : undefined),
+			});
+
+		await expect(checkNote(giveUpAt(2), "id")).rejects.toBeInstanceOf(SecretNetworkError);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+
+		fetchMock.mockResolvedValueOnce(errorResponse(502, { error: "bad gateway" }));
+		expect((await catchApiError(checkNote(giveUpAt(1), "id"))).message).toBe("bad gateway");
+		expect(fetchMock).toHaveBeenCalledTimes(3);
 	});
 
 	test("throws the chunk's refusal once the retries are spent, or without any", async () => {
@@ -1942,7 +1965,7 @@ describe("reads that consume the note", () => {
 			"postNoteRead",
 			(config: HttpClientConfig) => postNoteRead(config, "noteId123456", { linkProof: "bGluaw==" }),
 		],
-	])("%s is never retried, even with maxRetries", async (_name, read) => {
+	])("%s is not retried after a failure, even with maxRetries", async (_name, read) => {
 		const fetchMock = vi.fn<typeof fetch>(() =>
 			Promise.resolve(errorResponse(503, { error: "down" })),
 		);
@@ -1963,6 +1986,158 @@ describe("reads that consume the note", () => {
 		await checkNote(policy(fetchMock), "noteId123456");
 
 		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("an instance too busy for a request", () => {
+	/** What it answers once the request has waited for room, for nothing. */
+	const busy = (headers: Record<string, string> = { "Retry-After": "5" }) =>
+		new Response(JSON.stringify({ error: "Server busy", code: "server_busy" }), {
+			status: 503,
+			headers,
+		});
+	const gone = () => errorResponse(404, { error: "Gone", code: "note_not_found" });
+	const policy = (
+		fetchMock: typeof fetch,
+		extra: Partial<HttpClientConfig> = {},
+	): HttpClientConfig => ({
+		baseUrl: "https://api.example.com",
+		fetch: fetchMock,
+		maxRetries: 2,
+		retryBackoffMs: () => 0,
+		...extra,
+	});
+
+	const proofs = { linkProof: "bGluaw==" };
+	const requests: ReadonlyArray<[string, (config: HttpClientConfig) => Promise<unknown>]> = [
+		["a check", (config) => checkNote(config, "noteId123456")],
+		["a read", (config) => postNoteRead(config, "noteId123456", proofs)],
+		["a streamed read", (config) => postNoteReadStream(config, "noteId123456", proofs)],
+		["a format 0 read", (config) => getNote(config, "noteId123456")],
+		["a format 0 raw read", (config) => getNoteRaw(config, "noteId123456")],
+		["a format 0 chunked read", (config) => getNoteStream(config, "noteId123456")],
+		["a note without files", (config) => postJson(config, "/notes", { a: 1 }, "token")],
+		["a note", (config) => postFormData(config, "/notes/upload", new FormData(), vi.fn(), "token")],
+		["an upload's opening", (config) => initChunkedUpload(config, { a: 1 }, "token")],
+		["a chunk", (config) => uploadChunk(config, "u", 0, new Uint8Array([1]), "hash")],
+		["an upload's end", (config) => completeChunkedUpload(config, "u", "token")],
+		["a deletion", (config) => deleteNote(config, "noteId123456", "tok", "token")],
+	];
+
+	test.each(requests)("is sent %s again, as it was", async (_name, send) => {
+		const fetchMock = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(busy())
+			.mockResolvedValueOnce(busy())
+			.mockResolvedValueOnce(gone());
+
+		expect((await catchApiError(send(policy(fetchMock)))).code).toBe("note_not_found");
+
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+	});
+
+	test.each(requests)(
+		"is not sent %s again without retries, or once they are spent",
+		async (_name, send) => {
+			for (const maxRetries of [0, 2]) {
+				const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(busy()));
+
+				const err = await catchApiError(send(policy(fetchMock, { maxRetries })));
+
+				expect(err).toMatchObject({ status: 503, code: "server_busy", retryAfter: 5 });
+				expect(fetchMock).toHaveBeenCalledTimes(maxRetries + 1);
+			}
+		},
+	);
+
+	test.each([
+		["for as long as it asks", { "Retry-After": "5" }, 5_000],
+		["for the usual backoff when it does not say", {}, 500],
+	])("is waited for %s", async (_name, headers, wait) => {
+		vi.useFakeTimers();
+		try {
+			const fetchMock = vi
+				.fn<typeof fetch>()
+				.mockResolvedValueOnce(busy(headers))
+				.mockResolvedValueOnce(okResponse({ exists: false }));
+			const { retryBackoffMs: _backoff, ...config } = policy(fetchMock);
+
+			const check = checkNote(config, "noteId123456");
+			await vi.advanceTimersByTimeAsync(wait - 1);
+			expect(fetchMock).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(1);
+
+			await expect(check).resolves.toEqual({ exists: false });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	describe("for an upload that reports its progress", () => {
+		const created = { id: "xhr1", expiresAt: "2099-01-01", deleteToken: "tok" };
+		const refusal = () =>
+			new SecretApiError("Server busy", 503, { code: "server_busy", retryAfter: 5 });
+
+		async function upload(
+			config: Partial<HttpClientConfig>,
+			...answers: ReadonlyArray<typeof created | Error>
+		) {
+			const xhr = await import("../xhr.js");
+			vi.spyOn(xhr, "isXhrAvailable").mockReturnValue(true);
+			const send = vi.spyOn(xhr, "postFormDataXhr");
+			for (const answer of answers) {
+				if (answer instanceof Error) send.mockRejectedValueOnce(answer);
+				else send.mockResolvedValueOnce(answer);
+			}
+			const note = new FormData();
+			const result = postFormData(
+				policy(vi.fn(), config),
+				"/notes/upload",
+				note,
+				vi.fn(),
+				"token",
+			).catch((err: unknown) => err);
+			return { send, result };
+		}
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		test("gets it again, as it was", async () => {
+			const { send, result } = await upload({}, refusal(), refusal(), created);
+
+			await expect(result).resolves.toEqual(created);
+			expect(send).toHaveBeenCalledTimes(3);
+			expect(send.mock.calls[2]).toEqual(send.mock.calls[0]);
+		});
+
+		test("does not once the retries are spent, or after another failure", async () => {
+			const spent = await upload({ maxRetries: 1 }, refusal(), refusal());
+			await expect(spent.result).resolves.toMatchObject({ code: "server_busy" });
+			expect(spent.send).toHaveBeenCalledTimes(2);
+			spent.send.mockReset();
+
+			const failed = await upload({}, new SecretNetworkError("Network request failed"));
+			await expect(failed.result).resolves.toBeInstanceOf(SecretNetworkError);
+			expect(failed.send).toHaveBeenCalledOnce();
+		});
+
+		test("does not once the call is cancelled", async () => {
+			const controller = new AbortController();
+			const retryBackoffMs = vi.fn(() => 60_000);
+			const { send, result } = await upload(
+				{ signal: controller.signal, retryBackoffMs },
+				refusal(),
+			);
+			await vi.waitFor(() => expect(retryBackoffMs).toHaveBeenCalledOnce());
+
+			controller.abort();
+
+			await expect(result).resolves.toBe(controller.signal.reason);
+			expect(send).toHaveBeenCalledOnce();
+		});
 	});
 });
 

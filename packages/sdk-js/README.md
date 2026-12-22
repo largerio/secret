@@ -193,7 +193,7 @@ Every failure is typed, so you can branch on the cause:
 | Class | When | Notable |
 |---|---|---|
 | `SecretValidationError` | The request is malformed or exceeds a protocol limit | Thrown before any encryption or network work. Every method refuses a malformed note id (anything but 12 characters from `A-Z a-z 0-9 _ -`) and a key that isn't 32 bytes in base64url, so a mistyped or truncated link spends no read |
-| `SecretApiError` | The server answered with an error | `.status` holds the HTTP status (`0` for a timeout), `.code` the instance's name for the error (`note_not_found`, `rate_limited`…, see [Errors](https://github.com/largerio/secret/blob/main/PROTOCOL.md#errors)), and `.retryAfter` how long a `429` asks you to wait, in seconds. A missing or wrong `apiKey` on a write shows up here as a `401`. An error without a `.code` came from something in front of the instance, such as a proxy or a firewall |
+| `SecretApiError` | The server answered with an error | `.status` holds the HTTP status (`0` for a timeout), `.code` the instance's name for the error (`note_not_found`, `rate_limited`…, see [Errors](https://github.com/largerio/secret/blob/main/PROTOCOL.md#errors)), and `.retryAfter` how long a `429` or a `server_busy` asks you to wait, in seconds. A missing or wrong `apiKey` on a write shows up here as a `401`. An error without a `.code` came from something in front of the instance, such as a proxy or a firewall |
 | `SecretNetworkError` | The request failed in transit | DNS, offline, connection reset, CORS, or a connection lost mid-download. `.cause` holds the original error |
 | `SecretDecryptionError` | The note couldn't be decrypted | A wrong password, a wrong key and a tampered ciphertext are **deliberately indistinguishable**: telling them apart would turn this into a password oracle. On a format 1 note, the server refuses a wrong link or password before serving anything, and that refusal surfaces here too |
 
@@ -234,15 +234,28 @@ await SecretClient.create({
   baseUrl: "https://secret.example.com",  // default: "" (relative: a browser, same origin)
   apiKey: "…",                            // sent as `Authorization: Bearer …`
   timeoutMs: 30_000,                      // default: none
-  maxRetries: 2,                          // default: 0; checkNote and chunk PUTs only
+  maxRetries: 2,                          // default: 0; what is retried is below
   retryBackoffMs: (attempt) => attempt * 500, // ms before retry N (1-based). Default: 2 ** N * 250
   fetch: customFetch,                     // defaults to globalThis.fetch; uploads go through it too, without upload progress
 });
 ```
 
-A retry follows a network error, a timeout or a `5xx`. A chunk is also sent again on the `409` `chunk_in_flight` an instance answers while it still waits for the rest of an earlier upload of it, whose connection was lost. How long it waits depends on the proxy in front of it: 60 seconds for Traefik by default, and five minutes with no proxy. To get through a change of network, give the retries more than that in all.
+`checkNote` and chunk uploads are retried after a network error, a timeout or a `5xx`. A chunk is also sent again on the `409` `chunk_in_flight` an instance answers while it still waits for the rest of an earlier upload of it, whose connection was lost. How long it waits depends on the proxy in front of it: 60 seconds for Traefik by default, and five minutes with no proxy. To get through a change of network, give the retries more than that in all.
 
-Creating, deleting and `readNote` are deliberately never retried. A retried `createNote` could store the note twice, and a retried read could spend a second read, or destroy a burn-after-read note before you see it.
+After such a failure, creating, deleting and `readNote` are deliberately never retried. A retried `createNote` could store the note twice, and a retried read could spend a second read, or destroy a burn-after-read note before you see it.
+
+Every call is retried after a `503` `server_busy`, though. The instance answers it when it has no room in memory for a request, once it has made it wait its turn for 30 seconds. It did nothing of the request, so sending it again is safe, and the SDK does after the wait the instance asks for.
+
+`retryBackoffMs` also gets the error, and returns `undefined` to give up. A client that waits for a busy instance, and retries nothing else:
+
+```ts
+await SecretClient.create({
+  baseUrl: "https://secret.example.com",
+  maxRetries: 20,
+  retryBackoffMs: (_attempt, error) =>
+    error instanceof SecretApiError && error.code === "server_busy" ? 5_000 : undefined,
+});
+```
 
 ## Reference
 

@@ -41,4 +41,11 @@ export {
 	toBase64,
 	zeroMemory,
 } from "./keys.js";
-export { generateServerKey, parseServerKey, serverDecrypt, serverEncrypt } from "./server.js";
+export {
+	generateServerKey,
+	parseServerKey,
+	type ServerEncryption,
+	serverDecryptInPlace,
+	serverEncrypt,
+	startServerEncryption,
+} from "./server.js";

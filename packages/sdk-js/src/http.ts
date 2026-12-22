@@ -11,7 +11,8 @@ const MAX_REASONABLE_CHUNK_COUNT = 10_000;
  * Reading a note spends one of its reads as soon as the server answers, and on
  * a burn-after-read note destroys it. A retry after a timeout or a 5xx could
  * spend a second read, or turn the real error into a 404: these requests are
- * never retried, whatever `maxRetries` says.
+ * never retried, whatever `maxRetries` says, but after a `server_busy`, which
+ * spent nothing.
  */
 const CONSUMING_READ = false;
 
@@ -77,7 +78,7 @@ export interface HttpClientConfig {
 	readonly apiKey?: string;
 	readonly timeoutMs?: number;
 	readonly maxRetries?: number;
-	readonly retryBackoffMs?: (attempt: number) => number;
+	readonly retryBackoffMs?: (attempt: number, error: Failure) => number | undefined;
 	/** The call's: aborting it rejects the call with its reason. */
 	readonly signal?: AbortSignal;
 	/**
@@ -88,7 +89,34 @@ export interface HttpClientConfig {
 	readonly xhrUploads?: boolean;
 }
 
-const defaultBackoffMs = (attempt: number): number => 2 ** attempt * 250;
+/** Why a request failed, as its caller hears of it. */
+type Failure = SecretApiError | SecretNetworkError;
+
+/**
+ * Whether the instance had no room in memory for a request, and turned it away
+ * after a wait (PROTOCOL.md, "Errors"). It did nothing of it, so any request
+ * can be sent again as it was, a create or a read included.
+ */
+const isBusy = (error: unknown): error is SecretApiError =>
+	error instanceof SecretApiError && error.code === "server_busy";
+
+/** The wait a busy instance asks for; otherwise twice as long each time. */
+const defaultBackoffMs = (attempt: number, error: Failure): number =>
+	isBusy(error) && error.retryAfter !== undefined ? error.retryAfter * 1000 : 2 ** attempt * 250;
+
+/**
+ * How long to wait before sending again a request that failed for the
+ * `attempt`th time, in ms, or undefined to give up.
+ */
+function waitBeforeRetry(
+	config: HttpClientConfig,
+	attempt: number,
+	error: Failure,
+): number | undefined {
+	return attempt > (config.maxRetries ?? 0)
+		? undefined
+		: (config.retryBackoffMs ?? defaultBackoffMs)(attempt, error);
+}
 
 /** Waits `ms` before a retry, or rejects with the signal's reason once it aborts. */
 const delay = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
@@ -110,40 +138,34 @@ const delay = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
 	});
 
 /** Whether an answer is a failure that may not last. */
-const isTransient = async (res: Response): Promise<boolean> => res.status >= 500;
+const isTransient = (error: SecretApiError): boolean => error.status >= 500;
 
 /**
  * Whether a chunk's answer is one: `chunk_in_flight` too, which an instance
  * gives while it still waits for the rest of an upload of the chunk that a
  * lost connection cut short. It takes the chunk again once that one ends.
  */
-const isTransientForChunk = async (res: Response): Promise<boolean> =>
-	(await isTransient(res)) ||
-	(res.status === 409 && (await apiError(res.clone())).code === "chunk_in_flight");
+const isTransientForChunk = (error: SecretApiError): boolean =>
+	isTransient(error) || (error.status === 409 && error.code === "chunk_in_flight");
 
 /**
  * Wrap `config.fetch` with a per-request timeout and, for idempotent requests
  * only, retry on transient failures: network errors, request timeouts, and the
  * answers `retried` picks, 5xx unless told otherwise. Non-idempotent requests
- * (note creation/deletion) are sent exactly once so a slow-but-successful write
- * is never duplicated. On the final attempt the Response is returned as-is so
- * callers' existing body-based error handling still applies.
+ * (note creation/deletion) are only sent again once an instance too busy for
+ * them has said so, so a slow-but-successful write is never duplicated. On the
+ * final attempt the Response is returned as-is so callers' existing body-based
+ * error handling still applies.
  */
 async function requestWithPolicy(
 	config: HttpClientConfig,
 	url: string,
 	init: RequestInit,
 	idempotent: boolean,
-	retried: (res: Response) => Promise<boolean> = isTransient,
+	retried: (error: SecretApiError) => boolean = isTransient,
 ): Promise<Response> {
-	// `maxRetries` is a retry count, not a total attempt count: N retries = N+1
-	// attempts. Default 0 (no retry). Non-idempotent requests run exactly once.
-	const maxAttempts = idempotent ? 1 + Math.max(0, config.maxRetries ?? 0) : 1;
-	const backoff = config.retryBackoffMs ?? defaultBackoffMs;
-
-	const { signal } = config;
-	let lastError: unknown;
-	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+	const { signal, maxRetries = 0 } = config;
+	for (let attempt = 1; ; attempt++) {
 		signal?.throwIfAborted();
 		const controller = config.timeoutMs === undefined ? undefined : new AbortController();
 		let timedOut = false;
@@ -163,11 +185,18 @@ async function requestWithPolicy(
 				...init,
 				...(requestSignal ? { signal: requestSignal } : {}),
 			});
-			if (attempt < maxAttempts && (await retried(res))) {
-				await delay(backoff(attempt), signal);
-				continue;
+			if (res.ok || attempt > maxRetries) {
+				return res;
 			}
-			return res;
+			const error = await apiError(res.clone());
+			const wait =
+				isBusy(error) || (idempotent && retried(error))
+					? waitBeforeRetry(config, attempt, error)
+					: undefined;
+			if (wait === undefined) {
+				return res;
+			}
+			await delay(wait, signal);
 		} catch (err) {
 			signal?.throwIfAborted();
 			// Surface our own timeouts as a typed SecretApiError so callers can
@@ -176,17 +205,29 @@ async function requestWithPolicy(
 			// A failed fetch (DNS, offline, connection reset, CORS) used to escape as
 			// a raw TypeError, so `instanceof SecretApiError` missed it and callers
 			// had no typed way to tell a transport failure from a rejection.
-			lastError = timedOut
+			const error = timedOut
 				? new SecretApiError("Request timed out", 0)
 				: new SecretNetworkError("Network request failed", { cause: err });
-			if (attempt >= maxAttempts) throw lastError;
-			await delay(backoff(attempt), signal);
+			const wait = idempotent ? waitBeforeRetry(config, attempt, error) : undefined;
+			if (wait === undefined) throw error;
+			await delay(wait, signal);
 		} finally {
 			if (timer !== undefined) clearTimeout(timer);
 		}
 	}
-	/* v8 ignore next — loop always returns or throws before falling through */
-	throw lastError;
+}
+
+/** Sends a request, then again for as long as the instance is too busy for it. */
+async function whileBusy<T>(config: HttpClientConfig, send: () => Promise<T>): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await send();
+		} catch (err) {
+			const wait = isBusy(err) ? waitBeforeRetry(config, attempt, err) : undefined;
+			if (wait === undefined) throw err;
+			await delay(wait, config.signal);
+		}
+	}
 }
 
 function authHeaders(apiKey?: string, capToken?: string): Record<string, string> {
@@ -238,13 +279,15 @@ export async function postFormData(
 	capToken?: string,
 ): Promise<CreateNoteResponse> {
 	if (onProgress && config.xhrUploads !== false && isXhrAvailable()) {
-		return postFormDataXhr(
-			`${config.baseUrl}${path}`,
-			authHeaders(config.apiKey, capToken),
-			formData,
-			onProgress,
-			config.timeoutMs,
-			config.signal,
+		return whileBusy(config, () =>
+			postFormDataXhr(
+				`${config.baseUrl}${path}`,
+				authHeaders(config.apiKey, capToken),
+				formData,
+				onProgress,
+				config.timeoutMs,
+				config.signal,
+			),
 		);
 	}
 

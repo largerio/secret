@@ -323,8 +323,10 @@ Both endpoints answer `201` with `{"id", "expiresAt", "deleteToken"}`. The
 size limits:
 
 - A note without files is limited to 524,288 bytes of ciphertext.
-- Any request is limited to the instance's `maxFileSize × maxFilesPerNote`,
-  plus 1 MiB.
+- Any request is limited to twice the instance's `chunkSize`, or twice
+  4,194,304 bytes if that is more, plus 1 MiB: 9 MiB by default. An instance
+  whose `maxFileSize × maxFilesPerNote` is lower is limited to that, plus
+  1 MiB. A larger note goes in an [upload session](#in-an-upload-session).
 - A message too long for a read to [frame](#proof-of-reading) is refused
   with `413`.
 
@@ -467,14 +469,17 @@ refused proof. The answer doesn't say whether the note is gone; `/exists`
 does, through `passwordAttemptsLeft`, or with `{"exists": false}` once the
 note is deleted.
 
-Once the proofs check out, the server serves the note. It spends a read as
-soon as it has loaded the first message. The answer is `200`, with
-`Content-Type: application/octet-stream`. The body holds every message's
-ciphertext in order, each preceded by its length as a 4-byte unsigned
-big-endian integer, whether the note was uploaded in one request or in a
-session. A message can therefore be at most 4,294,967,295 bytes long, which
-is why an instance's `chunkSize` stays 17 bytes below that. The headers
-carry the rest:
+Once the proofs check out, the server waits for room in memory for the note,
+30 seconds at most. If there is still none, it answers `503` with the code
+`server_busy`, and has spent no read and counted no attempt.
+
+Then it serves the note. It spends a read as soon as it has loaded the first
+message. The answer is `200`, with `Content-Type: application/octet-stream`.
+The body holds every message's ciphertext in order, each preceded by its
+length as a 4-byte unsigned big-endian integer, whether the note was uploaded
+in one request or in a session. A message can therefore be at most
+4,294,967,295 bytes long, which is why an instance's `chunkSize` stays 17
+bytes below that. The headers carry the rest:
 
 | Header | Value |
 |--------|-------|
@@ -485,7 +490,8 @@ carry the rest:
 
 For a note uploaded in one request, `Content-Length` gives the body's length
 (4 bytes, plus the message). For a session, the length isn't known before the
-note is read.
+note is read. The server closes the connection of a reader that takes nothing
+of the body for 5 minutes, and the read stays spent.
 
 When the reads spent reach `maxReads`, the server deletes the note. A note
 that never existed, has expired, was burned or was deleted answers `404`, and
@@ -493,7 +499,8 @@ nothing tells these cases apart. Every note endpoint answers `400` to an id
 that isn't 12 characters from the alphabet above.
 
 A client MUST NOT retry a read on its own. A retry could spend a second read,
-or get a `404` instead of the real error.
+or get a `404` instead of the real error. After a `server_busy` alone it MAY:
+nothing was spent.
 
 The reader opens the messages with the envelope it derived the proofs from.
 The [format 0 reads](#format-0-reads) answer `400` to a format 1 note without
@@ -671,11 +678,12 @@ own `{"success": false, "message": "<why>"}`, not with problem details. A
 well-formed `/redeem` spends the challenge whether the solutions are right or
 wrong, so each challenge can only be redeemed once.
 
-The write token goes in `X-Cap-Token`, and is good for one write. The
-instance deletes it as soon as it has checked it, before looking at the rest
-of the request, so a write refused afterwards (by validation, say) has still
-spent it. Using it a second time answers `401`. Challenges and tokens live in
-the instance's memory, so a restart forgets them.
+The write token goes in `X-Cap-Token`, and is good for one write. A write
+that is refused (by validation, say), or fails, has still spent it. Only a
+`server_busy` leaves it as it was: the same request can be sent again with it,
+until it expires. Using a token a second time, or in two requests at once,
+answers `401`. Challenges and tokens live in the instance's memory, so a
+restart forgets them.
 
 `/api/cap/challenge` and `/api/cap/redeem` share a rate limit, counted per
 address separately from the note endpoints: 60 requests a minute, multiplied
@@ -708,7 +716,7 @@ returns the limits a client should respect before uploading:
 
 | Field | Meaning |
 |-------|---------|
-| `maxFileSize` | Sets the size limit of a note sent in one request: `maxFileSize × maxFilesPerNote`, plus 1 MiB. |
+| `maxFileSize` | With `maxFilesPerNote`, lowers the size limit of a note sent [in one request](#in-one-request). It doesn't limit a file. |
 | `maxFilesPerNote` | The highest `fileCount`. |
 | `maxExpiry` | The highest `expiresIn`, in seconds. |
 | `chunkSize` | The largest message plaintext in an upload session, in bytes. A positive integer, no larger than `maxChunkedFileSize`, and no larger than 4,294,967,278, so that a message's length, its 17-byte tag included, fits in 4 bytes. |
@@ -773,13 +781,14 @@ know falls back on the status.
 | `internal_error` | 500 | A server error |
 | `note_corrupted` | 500 | A note the server can't open |
 | `upload_corrupted` | 500 | An upload session the server can't read |
+| `server_busy` | 503 | The instance had no room in memory, after a wait: for the request's body, for the note to serve, or for any request at all while many answers are left unread. Nothing was stored or spent, [proof of work](#proof-of-work) included: the same request can be sent again |
 | `storage_quota_exceeded` | 507 | The instance's storage quota is full |
 
-A `429` carries `Retry-After`, in seconds. Requests are counted per address
-and per kind (creates, reads, `/exists`, message uploads, and the
-[proof of work](#proof-of-work)), writes with an API key included. A refused
-request spends nothing, so a message refused in the middle of an upload
-session can be sent again once the wait is over.
+A `429` carries `Retry-After`, in seconds, and so does a `server_busy`.
+Requests are counted per address and per kind (creates, reads, `/exists`,
+message uploads, and the [proof of work](#proof-of-work)), writes with an API
+key included. A refused request spends nothing, so a message refused in the
+middle of an upload session can be sent again once the wait is over.
 
 ## What the server learns
 
@@ -1113,7 +1122,8 @@ decrypted anything yet, so a wrong password spends a read. Ask for the
 password before reading a note whose `hasPassword` is true.
 
 These reads answer `405` to `HEAD`, which would otherwise spend a read and
-deliver nothing. Deletion, the `404` of a note that is gone, and the rule
+deliver nothing. The wait for room in memory, the 5 minutes given to a reader
+that takes nothing, deletion, the `404` of a note that is gone, and the rule
 against retrying a read are the same as in format 1.
 
 ### Limits of format 0

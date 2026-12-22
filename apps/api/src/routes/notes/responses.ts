@@ -1,3 +1,5 @@
+import type { ReadNoteResponse } from "@largerio/secret-shared";
+import type { TypedResponse } from "hono";
 import type {
 	ChunkedOpening,
 	CreatedNote,
@@ -6,6 +8,8 @@ import type {
 	NoteRead,
 	NoteStream,
 } from "../../notes/types.js";
+import { piecesOf } from "../../pieces.js";
+import { deliver } from "./delivery.js";
 
 /** The body of a 201 to a note created, single-shot or chunked. */
 export function createdBody(created: CreatedNote) {
@@ -20,11 +24,46 @@ export function createdBody(created: CreatedNote) {
  * A format 0 single-shot note's ciphertext as a binary body, its metadata in
  * headers: the answer of `GET /notes/{id}/raw`.
  */
-export function rawResponse({ meta, ciphertext }: NoteRead<Format0Opening>): Response {
-	return new Response(new Uint8Array(ciphertext) as BodyInit, {
+export function rawResponse({ meta, chunks, byteLength }: NoteRead<Format0Opening>): Response {
+	return new Response(deliver(chunks, piecesOf), {
 		status: 200,
-		headers: rawHeaders(meta, ciphertext.length),
+		headers: rawHeaders(meta, byteLength),
 	});
+}
+
+/**
+ * A format 0 single-shot note as JSON, its ciphertext in base64: the answer of
+ * `GET /notes/{id}`. It is written as it is sent: whole, it would take five
+ * times the note's size in memory.
+ */
+export function jsonResponse({
+	meta,
+	chunks,
+	byteLength,
+}: NoteRead<Format0Opening>): Response & TypedResponse<ReadNoteResponse, 200, "json"> {
+	const { clientNonce, salt } = meta.opening;
+	const fields: Omit<ReadNoteResponse, "encryptedData"> = {
+		clientNonce,
+		hasPassword: meta.hasPassword,
+		...(salt ? { salt } : {}),
+		fileCount: meta.fileCount,
+		createdAt: meta.createdAt.toISOString(),
+		expiresAt: meta.expiresAt.toISOString(),
+	};
+	const before = Buffer.from('{"encryptedData":"');
+	const after = Buffer.from(`",${JSON.stringify(fields).slice(1)}`);
+
+	function* json(ciphertext: Uint8Array): Generator<Uint8Array> {
+		yield before;
+		yield* base64Of(ciphertext);
+		yield after;
+	}
+
+	const length = before.length + Math.ceil(byteLength / 3) * 4 + after.length;
+	return new Response(deliver(chunks, json), {
+		status: 200,
+		headers: { "Content-Type": "application/json", "Content-Length": String(length) },
+	}) as Response & TypedResponse<ReadNoteResponse, 200, "json">;
 }
 
 /**
@@ -38,7 +77,7 @@ export function streamResponse({ meta, chunkCount, chunks, byteLength }: NoteStr
 	if (byteLength !== undefined) {
 		headers["Content-Length"] = String(byteLength + 4 * chunkCount);
 	}
-	return new Response(lengthPrefixed(chunks) as BodyInit, { status: 200, headers });
+	return new Response(deliver(chunks, lengthPrefixed), { status: 200, headers });
 }
 
 /** Strip CRLF and null bytes to prevent HTTP header injection */
@@ -101,26 +140,20 @@ function buildNoteHeaders(meta: NoteMeta): Record<string, string> {
 
 /**
  * The framing of a note's messages: each preceded by its length, 4 bytes
- * big-endian (PROTOCOL.md). It pulls from the source a message at a time,
- * as the client reads; a cancel waits for the source's own, which runs the
- * purge of a burned note.
+ * big-endian (PROTOCOL.md).
  */
-function lengthPrefixed(chunks: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-	const reader = chunks.getReader();
-	return new ReadableStream<Uint8Array>({
-		async pull(controller) {
-			const { done, value } = await reader.read();
-			if (done) {
-				controller.close();
-				return;
-			}
-			const length = Buffer.alloc(4);
-			length.writeUInt32BE(value.length);
-			controller.enqueue(new Uint8Array(length));
-			controller.enqueue(value);
-		},
-		cancel(reason) {
-			return reader.cancel(reason);
-		},
-	});
+function* lengthPrefixed(message: Uint8Array): Generator<Uint8Array> {
+	const length = Buffer.alloc(4);
+	length.writeUInt32BE(message.length);
+	yield length;
+	yield* piecesOf(message);
+}
+
+/** Bytes in base64, a multiple of 3 at a time: padded at the end alone. */
+function* base64Of(bytes: Uint8Array): Generator<Uint8Array> {
+	const source = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const step = 3 * 64 * 1024;
+	for (let at = 0; at < source.length; at += step) {
+		yield Buffer.from(source.toString("base64", at, at + step));
+	}
 }

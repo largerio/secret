@@ -27,7 +27,7 @@ export class SecretApiError extends Error {
 	 * or a firewall in front of it), or came from one older than 1.7.0.
 	 */
 	readonly code?: string;
-	/** A `429`'s `Retry-After`: seconds to wait before sending the request again. */
+	/** A `429`'s or a `server_busy`'s `Retry-After`: seconds to wait before sending the request again. */
 	readonly retryAfter?: number;
 
 	constructor(message: string, status: number, details?: SecretApiErrorDetails) {

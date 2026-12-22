@@ -10,8 +10,10 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.js";
 import { type AppConfig, parseConfig } from "../config.js";
 import { type AppDatabase, createDatabase } from "../db/index.js";
+import { createMemory, SMALL_BODY } from "../memory.js";
 import { DEFAULT_BODY_LIMIT } from "../middleware/bodyLimit.js";
 import { LocalStorage } from "../storage/local.js";
+import { countedBody, streamed } from "./bodies.js";
 import { problemOf } from "./problems.js";
 
 // Avoid initializing the real Cap PoW subsystem; app assembly only needs the
@@ -20,6 +22,11 @@ vi.mock("../routes/cap.js", () => ({
 	cap: { validateToken: vi.fn(() => Promise.resolve({ success: true })) },
 	createCapRoutes: () => new Hono(),
 }));
+
+vi.mock("../memory.js", async (importOriginal) => {
+	const original = await importOriginal<typeof import("../memory.js")>();
+	return { ...original, createMemory: vi.fn(original.createMemory) };
+});
 
 const TEST_DB_PATH = "./data/app-test.db";
 const TEST_FILES_PATH = "./data/app-test-files";
@@ -194,6 +201,41 @@ describe("createApp — health probes", () => {
 	});
 });
 
+describe("createApp — memory full of answers left unread", () => {
+	it("keeps every request waiting but the probes and the scrapes, before their limits", async () => {
+		let full = true;
+		const { transfers, work } = createMemory({ total: 1024 });
+		const { app } = createApp({
+			db,
+			serverKey: TEST_SERVER_KEY,
+			storage: new LocalStorage(TEST_FILES_PATH),
+			config: buildConfig({ metricsToken: "token" }),
+			memory: { transfers, work, full: () => full },
+		});
+		for (const path of ["/api/health", "/api/health/live", "/api/health/ready"]) {
+			expect((await app.request(path)).status).toBe(200);
+		}
+		const scrape = { headers: { Authorization: "Bearer token" } };
+		expect((await app.request("/api/metrics", scrape)).status).toBe(200);
+
+		const answered = vi.fn();
+		const ask = async (path: string, init?: RequestInit) => {
+			const { status } = await app.request(path, init);
+			answered();
+			return status;
+		};
+		const waiting = [
+			ask("/api/v1/config"),
+			ask("/api/v1/notes", { method: "POST", headers: { "Content-Length": "1000000000" } }),
+		];
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(answered).not.toHaveBeenCalled();
+
+		full = false;
+		expect(await Promise.all(waiting)).toEqual([200, 413]);
+	});
+});
+
 describe("createApp — unversioned routes", () => {
 	it("serves robots.txt referencing the configured appUrl", async () => {
 		const res = await makeApp().request("/robots.txt");
@@ -303,6 +345,24 @@ describe("createApp — versioned API", () => {
 		expect(doc.info.version).toBe("1.4.1");
 	});
 
+	it("compresses nothing per request", async () => {
+		const compression = vi.spyOn(globalThis, "CompressionStream");
+		const app = makeApp();
+		for (const [path, encoding] of [
+			["/api/v1/openapi.json", "gzip"],
+			["/api/v1/docs", null],
+			["/api/v1/config", null],
+			["/api/nope", null],
+			["/robots.txt", null],
+		] as const) {
+			const res = await app.request(path, { headers: { "Accept-Encoding": "gzip" } });
+			expect(res.headers.get("content-encoding"), path).toBe(encoding);
+			await res.arrayBuffer();
+		}
+		expect(compression).not.toHaveBeenCalled();
+		compression.mockRestore();
+	});
+
 	it("documents every route's errors as problem details", async () => {
 		const res = await makeApp().request("/api/v1/openapi.json");
 		const doc = (await res.json()) as {
@@ -356,13 +416,32 @@ describe("createApp — versioned API", () => {
 	});
 });
 
+describe("createApp — memory for large bodies", () => {
+	it("keeps room for a chunk to go up, or a note of its size and its form", () => {
+		makeApp(buildConfig({ chunkSize: 5_000_000 }));
+		expect(createMemory).toHaveBeenLastCalledWith({
+			total: expect.any(Number),
+			kept: 5_000_000 + 1024 + SMALL_BODY,
+		});
+	});
+});
+
 describe("createApp — body limits", () => {
 	const oversized = "x".repeat(1_200_000); // > maxFileSize*maxFilesPerNote + 1MB
+	const authorized = { "X-Cap-Token": "valid" };
+
+	/** A form around `data`, as the SDK sends a note with files. */
+	function formOf(data: string): FormData {
+		const form = new FormData();
+		form.append("metadata", "{}");
+		form.append("data", new Blob([data]));
+		return form;
+	}
 
 	it("rejects an oversized JSON note with 413", async () => {
 		const res = await makeApp().request("/api/v1/notes", {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: { ...authorized, "Content-Type": "application/json" },
 			body: oversized,
 		});
 		expect(res.status).toBe(413);
@@ -372,10 +451,23 @@ describe("createApp — body limits", () => {
 	it("rejects an oversized multipart upload with 413", async () => {
 		const res = await makeApp().request("/api/v1/notes/upload", {
 			method: "POST",
-			body: oversized,
+			headers: authorized,
+			body: formOf(oversized),
 		});
 		expect(res.status).toBe(413);
 		expect(await res.json()).toEqual(problemOf(413, "payload_too_large", "Payload too large"));
+	});
+
+	it("rejects a form it cannot read with 400", async () => {
+		const res = await makeApp().request("/api/v1/notes/upload", {
+			method: "POST",
+			headers: { ...authorized, "Content-Type": "multipart/form-data; boundary=x" },
+			body: "not a form",
+		});
+		expect(res.status).toBe(400);
+		expect(await res.json()).toEqual(
+			problemOf(400, "invalid_request", "Malformed form in request body"),
+		);
 	});
 
 	it("rejects an oversized upload init with 413", async () => {
@@ -400,13 +492,69 @@ describe("createApp — body limits", () => {
 		expect(res.status).toBe(413);
 	});
 
-	it("rejects an oversized chunk with 413", async () => {
-		const res = await makeApp().request("/api/v1/notes/upload/session-id/chunks/0", {
-			method: "PUT",
-			body: "x".repeat(4096), // > chunkSize + 1024
+	it("rejects an oversized chunk with 413, its length declared or not", async () => {
+		const app = makeApp();
+		const opened = await app.request("/api/v1/notes/upload/init", {
+			method: "POST",
+			headers: { ...authorized, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				clientNonce: randomBytes(24).toString("base64"),
+				streamHeader: randomBytes(24).toString("base64"),
+				hasPassword: false,
+				expiresIn: 3600,
+				maxReads: 1,
+				fileCount: 1,
+				chunkCount: 1,
+			}),
 		});
-		expect(res.status).toBe(413);
-		expect(await res.json()).toEqual(problemOf(413, "chunk_too_large", "Chunk too large"));
+		expect(opened.status).toBe(201);
+		const { uploadId } = (await opened.json()) as { uploadId: string };
+		for (const headers of [{}, { "Content-Length": "4096" }]) {
+			const res = await app.request(`/api/v1/notes/upload/${uploadId}/chunks/0`, {
+				method: "PUT",
+				headers: { "X-Chunk-Hash": "0".repeat(64), ...headers },
+				body: "x".repeat(4096), // > chunkSize + 1024
+			});
+			expect(res.status).toBe(413);
+			expect(await res.json()).toEqual(problemOf(413, "chunk_too_large", "Chunk too large"));
+		}
+	});
+
+	// What a request costs before anyone proved anything: nothing is read.
+	it.each([
+		["POST", "/api/v1/notes", { "Content-Type": "application/json" }, 401],
+		["POST", "/api/v1/notes/upload", { "Content-Type": "multipart/form-data; boundary=x" }, 401],
+		["POST", "/api/v1/notes/upload/init", { "Content-Type": "application/json" }, 401],
+		["PUT", `/api/v1/notes/upload/${"a".repeat(32)}/chunks/0`, { "X-Chunk-Hash": "0" }, 400],
+		[
+			"PUT",
+			`/api/v1/notes/upload/${"a".repeat(32)}/chunks/0`,
+			{ "X-Chunk-Hash": "0".repeat(64) },
+			404,
+		],
+		["POST", "/api/v1/nothing-here", {}, 404],
+		["POST", "/api/v1/notes", { ...authorized, "Content-Type": "text/plain" }, 415],
+	])("answers %s %s %o with %i, its body unread", async (method, path, headers, status) => {
+		const body = countedBody(new Uint8Array(200_000));
+		const res = await makeApp().request(path, streamed(body.stream, { method, headers }));
+
+		expect(res.status).toBe(status);
+		expect(body.reads()).toBe(0);
+	});
+
+	it("answers 429 with the body unread", async () => {
+		// The create bound is 30 a minute; a 0.1 multiplier rounds it up to 3.
+		const app = makeApp(buildConfig({ rateLimitMultiplier: 0.1 }));
+		const create = (body: ReadableStream<Uint8Array>) =>
+			app.request("/api/v1/notes", streamed(body, { method: "POST", headers: authorized }));
+		for (let i = 0; i < 3; i++) {
+			expect((await create(countedBody(new Uint8Array(1)).stream)).status).not.toBe(429);
+		}
+		const body = countedBody(new Uint8Array(200_000));
+		const refused = await create(body.stream);
+
+		expect(refused.status).toBe(429);
+		expect(body.reads()).toBe(0);
 	});
 });
 
