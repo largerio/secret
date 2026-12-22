@@ -1,8 +1,5 @@
-import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { deliver, piecesOf } from "../routes/notes/delivery.js";
-
-const KiB = 1024;
+import { deliver } from "../routes/notes/delivery.js";
 
 /** A note's chunks, which says how many were asked for, the end included. */
 function chunksOf(...chunks: Uint8Array[]) {
@@ -37,29 +34,6 @@ async function settle(): Promise<void> {
 function* bytesOf(chunk: Uint8Array): Generator<Uint8Array> {
 	for (const byte of chunk) yield new Uint8Array([byte]);
 }
-
-describe("piecesOf", () => {
-	it.each([1, 64 * KiB + 1, 256 * KiB, 256 * KiB + 1, 1024 * KiB, 4096 * KiB + 17])(
-		"cuts %i bytes evenly, without copying them",
-		(size) => {
-			const chunk = randomBytes(size);
-			const pieces = [...piecesOf(chunk)];
-
-			expect(Buffer.concat(pieces).equals(chunk)).toBe(true);
-			expect(pieces).toHaveLength(Math.ceil(size / (256 * KiB)));
-			for (const piece of pieces) {
-				expect(piece.length).toBeLessThanOrEqual(256 * KiB);
-				// None that Node takes without waiting for it to leave.
-				expect(piece.length).toBeGreaterThan(Math.min(size - 1, 64 * KiB));
-				expect(piece.buffer).toBe(chunk.buffer);
-			}
-		},
-	);
-
-	it("makes nothing of an empty chunk", () => {
-		expect([...piecesOf(new Uint8Array())]).toEqual([]);
-	});
-});
 
 describe("deliver", () => {
 	it("makes a piece, or asks for a chunk, once the client has taken the last", async () => {

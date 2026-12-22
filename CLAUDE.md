@@ -103,8 +103,9 @@ Schema change: edit `apps/api/src/db/schema.ts`, run `pnpm db:generate` in
   it there first. A read reserves before it is spent, and gives the room back
   once its client has taken the bytes (`notes/stream.ts`,
   `routes/notes/delivery.ts`); it never takes the last of the room, a chunk
-  that uploads always have. A client that takes nothing any more is cut off
-  (`stall.ts`).
+  that uploads always have. A buffer goes to a connection piece by piece
+  (`pieces.ts`), towards a client or S3: handed whole, it is copied whole. A
+  client that takes nothing any more is cut off (`stall.ts`).
 - `src/site/`: serves `apps/web/build/` from memory. `load.ts` refuses to
   start on a bad build (one without exactly one file of messages per
   language but English, among others), or an `en.json` missing a message the

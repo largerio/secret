@@ -8,7 +8,8 @@ import type {
 	NoteRead,
 	NoteStream,
 } from "../../notes/types.js";
-import { deliver, piecesOf } from "./delivery.js";
+import { piecesOf } from "../../pieces.js";
+import { deliver } from "./delivery.js";
 
 /** The body of a 201 to a note created, single-shot or chunked. */
 export function createdBody(created: CreatedNote) {

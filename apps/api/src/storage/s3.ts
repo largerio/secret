@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import {
 	DeleteObjectCommand,
 	DeleteObjectsCommand,
@@ -13,6 +14,7 @@ import {
 import { Upload } from "@aws-sdk/lib-storage";
 import { isValidNoteId } from "@largerio/secret-shared";
 import { runWithConcurrency } from "../concurrency.js";
+import { PIECE_LENGTH, piecesOf } from "../pieces.js";
 import { assertChunkIndex, assertId, StorageError, StorageNotFoundError } from "./errors.js";
 import type { StorageBackend, StoredNote } from "./interface.js";
 
@@ -85,6 +87,22 @@ const DELETE_CONCURRENCY = 8;
 
 // notes/<id> holds a file note; notes/<id>/chunk_<n> the chunks of a chunked one.
 const NOTE_KEY_RE = /^notes\/([A-Za-z0-9_-]+)(?:\/chunk_\d+)?$/;
+
+/**
+ * A request whose body goes to its connection piece by piece, each once the
+ * last has left. Handed whole, TLS would encrypt all of it at once: a second
+ * copy in memory, for as long as the storage takes to receive it. Its headers
+ * were made from the whole, checksum and signature included, and stay the same.
+ */
+function inPieces(request: unknown): unknown {
+	const { body } = request as { readonly body?: unknown };
+	if (!(body instanceof Uint8Array) || body.length <= PIECE_LENGTH) {
+		return request;
+	}
+	// A copy: the request still holds the whole, should it be sent again.
+	const copy = Object.create(Object.getPrototypeOf(request));
+	return Object.assign(copy, request, { body: Readable.from(piecesOf(body)) });
+}
 
 function isNotFoundError(err: unknown): boolean {
 	if (err instanceof NoSuchKey) return true;
@@ -181,6 +199,11 @@ export class S3Storage implements StorageBackend {
 				socketTimeout: timeouts.idleMs,
 			},
 		});
+		// The last step of all: only the request handler comes after.
+		this.client.middlewareStack.add(
+			(next) => (args) => next({ ...args, request: inPieces(args.request) }),
+			{ step: "deserialize", priority: "low", name: "inPieces" },
+		);
 	}
 
 	async probe(): Promise<void> {

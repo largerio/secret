@@ -20,6 +20,8 @@ vi.mock("@aws-sdk/client-s3", () => {
 		S3Client: class MockS3Client {
 			send = mockSend;
 			destroy = mockDestroy;
+			// What it is given is run by the real client (s3-uploads.test.ts).
+			middlewareStack = { add: () => {} };
 			constructor(config: unknown) {
 				clientConfigs.push(config);
 			}
