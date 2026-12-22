@@ -1781,6 +1781,69 @@ describe("the instance's limits, for format 1", () => {
 		expect(res.status).toBe(400);
 		expect(await res.json()).toEqual(problemOf(400, "too_many_chunks", "Maximum 3 chunks allowed"));
 	});
+
+	describe("with a storage quota", () => {
+		// Messages of 4,096 bytes, far below the instance's chunk size: three of
+		// them and a byte more make a body of 12,800 at least, its size class.
+		const CUT = 4096;
+		const BODIES = [CUT, CUT, CUT, sizeClass(3 * CUT + 1) - 3 * CUT];
+		const STORED = 17 + 28;
+		const NOTE = sizeClass(3 * CUT + 1) + 4 * STORED;
+		const FULL = problemOf(507, "storage_quota_exceeded", "Storage quota exceeded");
+
+		const withQuota = (quota: number) => createApp({ STORAGE_QUOTA_BYTES: String(quota) });
+
+		async function open(target: ReturnType<typeof createApp>): Promise<string> {
+			const envelope = envelopeOf({ fileCount: 1 });
+			const init = await postInit(
+				{ envelope: b64(envelope), ...verifiersFor(envelope), chunkCount: BODIES.length },
+				target,
+			);
+			expect(init.status).toBe(201);
+			return ((await init.json()) as { uploadId: string }).uploadId;
+		}
+
+		it("takes a note the size of the room there is", async () => {
+			const exact = withQuota(NOTE);
+			const uploadId = await open(exact);
+
+			for (const [index, body] of BODIES.entries()) {
+				expect((await putChunk(uploadId, index, messageOf(body), exact)).status).toBe(200);
+			}
+			expect((await complete(uploadId, exact)).status).toBe(201);
+		});
+
+		it("refuses a larger one at its first message, whichever comes first", async () => {
+			const small = withQuota(NOTE - 1);
+			for (const index of [0, 2]) {
+				const res = await putChunk(await open(small), index, messageOf(CUT), small);
+				expect(res.status).toBe(507);
+				expect(await res.json()).toEqual(FULL);
+			}
+			expect(await storedObjects()).toEqual([]);
+		});
+
+		it("refuses one of two notes that don't fit together, and takes the other", async () => {
+			const tight = withQuota(NOTE + CUT + STORED);
+			const [first, second] = [await open(tight), await open(tight)];
+			const put = async (uploadId: string, index: number) =>
+				(await putChunk(uploadId, index, messageOf(BODIES[index] ?? 0), tight)).status;
+
+			expect(await put(first, 0)).toBe(200);
+			expect(await put(second, 0)).toBe(200);
+			expect(await put(first, 1)).toBe(200);
+			expect(await put(second, 1)).toBe(507);
+			expect(await put(first, 2)).toBe(200);
+			expect(await put(first, 3)).toBe(200);
+			expect((await complete(first, tight)).status).toBe(201);
+		});
+
+		it("leaves a message too short to be one to the completion's checks", async () => {
+			const exact = withQuota(NOTE);
+			const uploadId = await open(exact);
+			expect((await putChunk(uploadId, 0, Buffer.from("short"), exact)).status).toBe(200);
+		});
+	});
 });
 
 describe("the OpenAPI document, for format 1", () => {

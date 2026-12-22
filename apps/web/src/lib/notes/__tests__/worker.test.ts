@@ -152,6 +152,20 @@ describe("the worker", () => {
 		]);
 	});
 
+	it("does not wait for an instance whose storage has no room for the note", async () => {
+		const full = new SecretApiError("Storage quota exceeded", 507, {
+			code: "storage_quota_exceeded",
+		});
+		sdk.createNote.mockImplementation(async () => {
+			expect(waitsAfter(full)).toEqual([]);
+			throw full;
+		});
+
+		expect(await answersTo(create11)).toEqual([
+			{ kind: "error", call: 11, error: expect.objectContaining({ status: 507 }) },
+		]);
+	});
+
 	it.each([
 		["create", create11],
 		["read", read11],

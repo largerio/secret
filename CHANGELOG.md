@@ -8,6 +8,10 @@ line have their own changelogs ([SDK](packages/sdk-js/CHANGELOG.md),
 
 ## [Unreleased]
 
+### Fixed
+
+- With a storage quota, a note there is no room for is refused at its first chunk in most cases, and the page says so at once. It was refused halfway, after a minute of new attempts, and what it had sent took the room that was left for up to an hour. A chunk sent again no longer counts twice.
+
 ## [1.9.0] - 2026-12-22
 
 ### Security

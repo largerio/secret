@@ -4,6 +4,7 @@ import { problemOf } from "./problems.js";
 // Extends Zod with `.openapi()` before `@largerio/secret-shared` builds its
 // schemas, as the routes expect (the production entry point does the same).
 import "@hono/zod-openapi";
+import { SECRETSTREAM_ABYTES } from "@largerio/secret-crypto/client";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +35,8 @@ const TEST_SERVER_KEY = randomBytes(32);
 // plus the 12-byte IV prepended to chunk files.
 const TAG_BYTES = 16;
 const CHUNK_OVERHEAD = 28;
+// The same, on top of what the client's own layer adds to each message.
+const MESSAGE_OVERHEAD = CHUNK_OVERHEAD + SECRETSTREAM_ABYTES;
 
 let db: AppDatabase;
 let sqlite: ReturnType<typeof createDatabase>["sqlite"];
@@ -203,6 +206,13 @@ describe("exceedsQuota", () => {
 		insertNoteRow("note-aaaaaaaa", 60);
 		expect(exceedsQuota(db, 100, 41)).toBe(true);
 	});
+
+	it("allows a write that takes no more room, even past the quota", () => {
+		insertNoteRow("note-aaaaaaaa", 101);
+		expect(exceedsQuota(db, 100, 0)).toBe(false);
+		expect(exceedsQuota(db, 100, -1)).toBe(false);
+		expect(exceedsQuota(db, 100, 1)).toBe(true);
+	});
 });
 
 describe("storage quota over HTTP", () => {
@@ -285,11 +295,13 @@ describe("storage quota over HTTP", () => {
 	});
 
 	it("refuses to open an upload session on a full instance", async () => {
-		insertNoteRow("note-aaaaaaaa", 60);
-		const app = createQuotaApp(db, 50);
+		insertNoteRow("note-aaaaaaaa", 50);
 
-		const { status } = await initUpload(app);
-		expect(status).toBe(507);
+		// Two messages take what both layers add to each, whatever they hold.
+		const full = createQuotaApp(db, 50 + 2 * MESSAGE_OVERHEAD - 1);
+		expect((await initUpload(full, 2)).status).toBe(507);
+		const almost = createQuotaApp(db, 50 + 2 * MESSAGE_OVERHEAD);
+		expect((await initUpload(almost, 2)).status).toBe(201);
 	});
 
 	it("refuses a chunk that would exceed the quota, writing nothing", async () => {
@@ -332,6 +344,22 @@ describe("storage quota over HTTP", () => {
 			.get();
 		expect(note?.sizeBytes).toBe(inFlight);
 		expect(getStorageUsedBytes(db)).toBe(inFlight);
+	});
+
+	it("has room for a chunk sent again in the one it replaces", async () => {
+		const app = createQuotaApp(db, 40 + 50 + 2 * CHUNK_OVERHEAD);
+		const { uploadId } = await initUpload(app, 2);
+		expect(await putChunk(app, uploadId, 0, 40)).toBe(200);
+		expect(await putChunk(app, uploadId, 1, 50)).toBe(200);
+
+		expect(await putChunk(app, uploadId, 1, 50, 2)).toBe(200);
+		expect(await putChunk(app, uploadId, 0, 40, 2)).toBe(200);
+		expect(await putChunk(app, uploadId, 0, 41, 3)).toBe(507);
+
+		// Even once the operator has lowered the quota below what is stored.
+		const lowered = createQuotaApp(db, 50);
+		expect(await putChunk(lowered, uploadId, 1, 50, 4)).toBe(200);
+		expect(await putChunk(lowered, uploadId, 1, 51, 5)).toBe(507);
 	});
 
 	it("updates the recorded size when a chunk is re-uploaded", async () => {

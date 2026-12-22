@@ -17,10 +17,12 @@ export function getStorageUsedBytes(db: AppDatabase): number {
 
 /**
  * Whether a write of `incomingBytes` would push storage usage past the
- * operator's quota. A quota of 0 disables the check entirely.
+ * operator's quota. One that takes no more room pushes nothing, even where
+ * usage is past it already: the operator may have lowered it. A quota of 0
+ * disables the check entirely.
  */
 export function exceedsQuota(db: AppDatabase, quotaBytes: number, incomingBytes: number): boolean {
-	if (!(quotaBytes > 0)) {
+	if (!(quotaBytes > 0) || incomingBytes <= 0) {
 		return false;
 	}
 	return getStorageUsedBytes(db) + incomingBytes > quotaBytes;
